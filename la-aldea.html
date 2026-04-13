@@ -1,0 +1,1636 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>La Aldea Estudio — Reservas</title>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,600;0,700;1,400;1,600&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet"/>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<script src="https://unpkg.com/@supabase/supabase-js@2"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#F7F9FC;color:#0A1628;font-family:'Inter',sans-serif}
+::-webkit-scrollbar{width:4px}
+::-webkit-scrollbar-track{background:#EEF2F8}
+::-webkit-scrollbar-thumb{background:#1F51FF;border-radius:2px}
+input[type=text],input[type=tel],input[type=password],input[type=search]{
+  background:#fff;border:1.5px solid #CBD5E8;color:#0A1628;
+  font-family:'Inter',sans-serif;border-radius:10px;
+  padding:12px 16px;font-size:15px;outline:none;width:100%;
+  transition:border-color .2s,box-shadow .2s;
+}
+input:focus{border-color:#1F51FF;box-shadow:0 0 0 3px #1F51FF18}
+input::placeholder{color:#94A3BE}
+input:disabled{background:#F7F9FC;opacity:.7}
+/* ── Mejora: feedback táctil en botones ── */
+button:active:not(:disabled){transform:scale(0.97);transition:transform .1s}
+/* ── Mejora: mejor selección de slots en móvil ── */
+@media(max-width:480px){
+  .slot-grid{grid-template-columns:repeat(3,1fr)!important}
+}
+@keyframes fadeUp{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
+@keyframes popIn{from{transform:scale(0)}to{transform:scale(1)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes checkBounce{0%{transform:scale(0)}60%{transform:scale(1.2)}100%{transform:scale(1)}}
+@keyframes shimmer{0%{background-position:-200% 0}100%{background-position:200% 0}}
+@keyframes slideDown{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}
+.fade-up{animation:fadeUp .35s ease forwards}
+.spin{animation:spin 1s linear infinite}
+.check-bounce{animation:checkBounce .4s cubic-bezier(.175,.885,.32,1.275) forwards}
+/* ── Mejora: skeleton loader ── */
+.skeleton{
+  background:linear-gradient(90deg,#EEF2F8 25%,#E2E8F0 50%,#EEF2F8 75%);
+  background-size:200% 100%;
+  animation:shimmer 1.4s infinite;
+  border-radius:8px;
+}
+/* ── Mejora: badge de error inline ── */
+.field-error{font-size:12px;color:#DC2626;margin-top:5px;display:flex;align-items:center;gap:4px;animation:slideDown .2s ease}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useCallback, useRef, useMemo } = React;
+
+const SUPA_URL = 'https://alxrlthbczxkcjowkeak.supabase.co';
+const SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFseHJsdGhiY3p4a2Nqb3drZWFrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzM2MTkwNzcsImV4cCI6MjA4OTE5NTA3N30.I3LVvKinAQJVp1fjcaAFt2r7IxPxLcQa06Oho5ujoF4';
+const supabase = window.supabase.createClient(SUPA_URL, SUPA_KEY);
+
+const OWNER_WHATSAPP = '584149322687';
+
+// ── MEJORA 1: Validación de teléfono por prefijo ──────────────────────────────
+const PHONE_RULES = {
+  '+58': { min:10, max:11, hint:'04XX-XXXXXXX' },
+  '+52': { min:10, max:10, hint:'55XXXXXXXX' },
+  '+1':  { min:10, max:10, hint:'5551234567' },
+  '+34': { min:9,  max:9,  hint:'612345678' },
+  '+57': { min:10, max:10, hint:'3001234567' },
+  '+54': { min:10, max:11, hint:'1112345678' },
+  '+56': { min:9,  max:9,  hint:'912345678' },
+  '+51': { min:9,  max:9,  hint:'987654321' },
+  '+593':{ min:9,  max:10, hint:'987654321' },
+  '+55': { min:10, max:11, hint:'11987654321' },
+  '+507':{ min:8,  max:8,  hint:'67891234' },
+  '+503':{ min:8,  max:8,  hint:'78901234' },
+  '+502':{ min:8,  max:8,  hint:'51234567' },
+};
+const validatePhone = (prefix, phone) => {
+  const digits = phone.replace(/\D/g,'');
+  const rule = PHONE_RULES[prefix];
+  if (!rule) return { ok: digits.length >= 7, hint: 'Mínimo 7 dígitos' };
+  if (digits.length < rule.min) return { ok:false, hint:`Mínimo ${rule.min} dígitos. Ej: ${rule.hint}` };
+  if (digits.length > rule.max) return { ok:false, hint:`Máximo ${rule.max} dígitos` };
+  return { ok:true, hint:'' };
+};
+
+// ── MEJORA 2: Rate limiting client-side ──────────────────────────────────────
+// Evita que un usuario envíe más de 3 reservas en 10 minutos
+const RATE_LIMIT_KEY = 'laaldea_rl';
+const MAX_BOOKINGS   = 3;
+const WINDOW_MS      = 10 * 60 * 1000; // 10 min
+
+const checkRateLimit = () => {
+  try {
+    const raw = localStorage.getItem(RATE_LIMIT_KEY);
+    const now = Date.now();
+    const entries = raw ? JSON.parse(raw).filter(t => now - t < WINDOW_MS) : [];
+    if (entries.length >= MAX_BOOKINGS) {
+      const waitMin = Math.ceil((WINDOW_MS - (now - Math.min(...entries))) / 60000);
+      return { allowed:false, waitMin };
+    }
+    entries.push(now);
+    localStorage.setItem(RATE_LIMIT_KEY, JSON.stringify(entries));
+    return { allowed:true };
+  } catch { return { allowed:true }; }
+};
+
+// ── MEJORA 3: Reconocimiento de cliente recurrente ───────────────────────────
+const RETURNING_KEY = 'laaldea_client';
+const saveClientLocally = (name, phone, prefix) => {
+  try { localStorage.setItem(RETURNING_KEY, JSON.stringify({ name, phone, prefix })); } catch {}
+};
+const loadClientLocally = () => {
+  try { const v = localStorage.getItem(RETURNING_KEY); return v ? JSON.parse(v) : null; } catch { return null; }
+};
+
+const PREFIXES = [
+  { code:'+58',  flag:'🇻🇪', label:'Venezuela'  },
+  { code:'+52',  flag:'🇲🇽', label:'México'     },
+  { code:'+1',   flag:'🇺🇸', label:'EE.UU./CA'  },
+  { code:'+34',  flag:'🇪🇸', label:'España'     },
+  { code:'+57',  flag:'🇨🇴', label:'Colombia'   },
+  { code:'+54',  flag:'🇦🇷', label:'Argentina'  },
+  { code:'+56',  flag:'🇨🇱', label:'Chile'      },
+  { code:'+51',  flag:'🇵🇪', label:'Perú'       },
+  { code:'+593', flag:'🇪🇨', label:'Ecuador'    },
+  { code:'+55',  flag:'🇧🇷', label:'Brasil'     },
+  { code:'+507', flag:'🇵🇦', label:'Panamá'     },
+  { code:'+503', flag:'🇸🇻', label:'El Salvador'},
+  { code:'+502', flag:'🇬🇹', label:'Guatemala'  },
+];
+
+const buildWaNumber = (prefix, phone) => {
+  const digits = phone.replace(/\D/g,'');
+  const pCode  = prefix.replace('+','');
+  if (digits.startsWith(pCode)) return digits;
+  return pCode + digits;
+};
+
+const MONTH_ES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+const DAY_ES   = ['Dom','Lun','Mar','Mié','Jue','Vie','Sáb'];
+const DAY_FULL = ['Domingo','Lunes','Martes','Miércoles','Jueves','Viernes','Sábado'];
+const ALL_SLOTS= ['10:00','11:00','12:00','13:00','14:00','15:00','16:00','17:00','18:00'];
+const jsToKey  = d => d===0?6:d-1;
+const fmtDate  = d => `${d.getDate()} de ${MONTH_ES[d.getMonth()]}`;
+const fmtFull  = d => `${DAY_FULL[d.getDay()]}, ${fmtDate(d)}`;
+const toDateStr= d => {
+  const y=d.getFullYear(), m=String(d.getMonth()+1).padStart(2,'0'), day=String(d.getDate()).padStart(2,'0');
+  return `${y}-${m}-${day}`;
+};
+
+const C = {
+  electric: '#147EFB', neon:'#00BFFF', cobalt:'#1F51FF', deep:'#0A1628',
+  white:'#FFFFFF', bg:'#F7F9FC', surface:'#EEF2F8', border:'#CBD5E8',
+  borderFocus:'#1F51FF', text:'#0A1628', muted:'#4A6080', hint:'#94A3BE',
+  green:'#16A34A', red:'#DC2626', greenBg:'#F0FDF4', redBg:'#FEF2F2',
+  orange:'#EA580C', orangeBg:'#FFF7ED',
+};
+const gradient     = `linear-gradient(135deg, ${C.cobalt}, ${C.electric})`;
+const gradientNeon = `linear-gradient(135deg, ${C.electric}, ${C.neon})`;
+
+const S = {
+  primaryBtn: {
+    background:gradient, color:'#fff', border:'none', cursor:'pointer',
+    fontFamily:"'Inter',sans-serif", fontWeight:600,
+    borderRadius:12, padding:'14px 20px', fontSize:15,
+    transition:'all .2s', width:'100%',
+    boxShadow:`0 4px 20px ${C.cobalt}40`,
+    WebkitTapHighlightColor:'transparent',
+  },
+  ghostBtn: {
+    background:'transparent', color:C.electric,
+    border:`1.5px solid ${C.electric}40`, cursor:'pointer',
+    fontFamily:"'Inter',sans-serif", fontWeight:500,
+    borderRadius:10, padding:'8px 18px', fontSize:13,
+    transition:'all .2s', WebkitTapHighlightColor:'transparent',
+  },
+  card: {
+    background:C.white, border:`1.5px solid ${C.border}`,
+    borderRadius:14, padding:20,
+    boxShadow:'0 1px 4px rgba(10,22,40,.06)',
+  },
+  label: {
+    fontSize:11, letterSpacing:'0.2em', color:C.muted,
+    textTransform:'uppercase', display:'block', marginBottom:8, fontWeight:500,
+  },
+  tag: {
+    fontSize:11, letterSpacing:'0.25em', color:C.electric,
+    textTransform:'uppercase', marginBottom:12, display:'block', fontWeight:600,
+  },
+  h2: {
+    fontFamily:"'Cormorant Garamond',serif",
+    fontSize:32, fontWeight:700, color:C.deep, marginBottom:6, lineHeight:1.15,
+  },
+};
+
+function Spinner({ size=22 }) {
+  return <div className="spin" style={{ width:size, height:size, border:`2.5px solid ${C.surface}`, borderTopColor:C.cobalt, borderRadius:'50%', display:'inline-block' }}/>;
+}
+function LoadScreen({ msg='Cargando...' }) {
+  return (
+    <div style={{ display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', minHeight:'60vh', gap:16 }}>
+      <Spinner size={40}/>
+      <div style={{ color:C.muted, fontSize:14 }}>{msg}</div>
+    </div>
+  );
+}
+
+// ── MEJORA: Skeleton loader para galería ─────────────────────────────────────
+function GallerySkeleton() {
+  return (
+    <div style={{ padding:'0 20px', maxWidth:640, margin:'0 auto' }}>
+      <div className="skeleton" style={{ aspectRatio:'4/5', borderRadius:20 }}/>
+      <div style={{ display:'flex', justifyContent:'center', gap:8, marginTop:14 }}>
+        {[0,1,2].map(i=><div key={i} className="skeleton" style={{ width:i===0?24:8, height:8, borderRadius:4 }}/>)}
+      </div>
+    </div>
+  );
+}
+
+function Toggle({ on, onClick, disabled }) {
+  return (
+    <div onClick={disabled?undefined:onClick} style={{
+      width:46, height:26, borderRadius:13, cursor:disabled?'not-allowed':'pointer', flexShrink:0,
+      background:on?gradient:C.surface, border:`1.5px solid ${on?C.cobalt:C.border}`,
+      position:'relative', transition:'all .25s', opacity:disabled?.5:1,
+    }}>
+      <div style={{
+        position:'absolute', width:18, height:18, borderRadius:'50%',
+        background:on?'#fff':C.hint, top:3, left:3,
+        transition:'transform .25s', transform:on?'translateX(20px)':'translateX(0)',
+        boxShadow:'0 1px 3px rgba(0,0,0,.2)',
+      }}/>
+    </div>
+  );
+}
+
+function Header({ onAdmin, logoUrl }) {
+  return (
+    <header style={{
+      padding:'20px 28px', display:'flex', justifyContent:'space-between', alignItems:'center',
+      background:C.white, borderBottom:`1px solid ${C.border}`,
+      boxShadow:'0 1px 6px rgba(10,22,40,.05)',
+    }}>
+      <div style={{ display:'flex', alignItems:'center', gap:14 }}>
+        <div style={{
+          width:38, height:38, borderRadius:10,
+          background:logoUrl?'transparent':gradient,
+          display:'flex', alignItems:'center', justifyContent:'center',
+          boxShadow:`0 4px 12px ${C.cobalt}50`, overflow:'hidden', flexShrink:0,
+        }}>
+          {logoUrl
+            ? <img src={logoUrl} alt="Logo" style={{ width:'100%', height:'100%', objectFit:'cover' }}/>
+            : <span style={{ color:'#fff', fontSize:16, fontWeight:700, fontFamily:"'Cormorant Garamond',serif", fontStyle:'italic' }}>A</span>
+          }
+        </div>
+        <div>
+          <div style={{ fontFamily:"'Cormorant Garamond',serif", fontSize:20, fontWeight:700, color:C.deep, letterSpacing:'0.06em', lineHeight:1 }}>La Aldea</div>
+          <div style={{ fontSize:9, letterSpacing:'0.35em', color:C.hint, textTransform:'uppercase' }}>estudio</div>
+        </div>
+      </div>
+      {onAdmin && <button onClick={onAdmin} style={S.ghostBtn}>Admin</button>}
+    </header>
+  );
+}
+function StepBar({ step, total=4 }) {
+  return (
+    <div style={{ display:'flex', gap:6, marginBottom:32 }}>
+      {Array.from({length:total},(_,i)=>(
+        <div key={i} style={{
+          height:3, flex:1, borderRadius:2,
+          background:i<step?C.cobalt:C.surface, transition:'background .3s',
+          boxShadow:i<step?`0 0 8px ${C.neon}60`:'none',
+        }}/>
+      ))}
+    </div>
+  );
+}
+
+function Step2({ sel, setSel, schedule, onNext, onBack, pickedServices, attendees }) {
+  const today = new Date(); today.setHours(0,0,0,0);
+  const dates = Array.from({length:21},(_,i)=>{ const d=new Date(today); d.setDate(today.getDate()+i); return d; });
+  const now = new Date();
+  const todayMidnight = new Date(); todayMidnight.setHours(0,0,0,0);
+
+  const isAvail = d => {
+    if (!(schedule[jsToKey(d.getDay())]?.active ?? false)) return false;
+    if (d.getTime() === todayMidnight.getTime()) {
+      return ALL_SLOTS.some(slot => {
+        const [h, m] = slot.split(':').map(Number);
+        const slotTime = new Date(todayMidnight);
+        slotTime.setHours(h, m, 0, 0);
+        return slotTime > now;
+      });
+    }
+    return true;
+  };
+
+  return (
+    <div className="fade-up" style={{ padding:'36px 28px 36px', maxWidth:600, margin:'0 auto' }}>
+      <button onClick={onBack} style={{ ...S.ghostBtn, marginBottom:28 }}>← Volver</button>
+      <StepBar step={1}/>
+      <h2 style={S.h2}>¿Cuándo te vemos?</h2>
+      <p style={{ color:C.muted, marginBottom:28, fontSize:14, lineHeight:1.6 }}>
+        {attendees===1
+          ? <><span style={{ color:C.muted }}>Servicio:</span> <span style={{ color:C.cobalt, fontWeight:600 }}>{pickedServices[0]?.name}</span></>
+          : <span style={{ color:C.cobalt, fontWeight:600 }}>{attendees} personas · ${pickedServices.reduce((s,sv)=>s+(sv?.price||0),0)} total</span>
+        }
+      </p>
+      <div style={{ overflowX:'auto', paddingBottom:8, marginBottom:32, margin:'0 -4px 32px' }}>
+        <div style={{ display:'flex', gap:8, minWidth:'max-content', padding:'0 4px 8px' }}>
+          {dates.map((d,i)=>{
+            const avail = isAvail(d);
+            const chosen = sel && sel.toDateString()===d.toDateString();
+            return (
+              <div key={i} onClick={()=>avail&&setSel(d)} style={{
+                minWidth:54, borderRadius:12, padding:'10px 8px', textAlign:'center',
+                cursor:avail?'pointer':'not-allowed', opacity:avail?1:0.3,
+                border:`1.5px solid ${chosen?C.cobalt:C.border}`,
+                background:chosen?gradient:C.white,
+                boxShadow:chosen?`0 4px 16px ${C.cobalt}35`:'0 1px 3px rgba(10,22,40,.05)',
+                transition:'all .2s', WebkitTapHighlightColor:'transparent',
+              }}>
+                <div style={{ fontSize:9, color:chosen?'rgba(255,255,255,.8)':C.hint, letterSpacing:'0.12em', textTransform:'uppercase', marginBottom:4, fontWeight:500 }}>
+                  {DAY_ES[d.getDay()]}
+                </div>
+                <div style={{ fontFamily:"'Cormorant Garamond',serif", fontSize:22, fontWeight:700, color:chosen?'#fff':avail?C.deep:C.hint }}>
+                  {d.getDate()}
+                </div>
+                <div style={{ fontSize:9, color:chosen?'rgba(255,255,255,.7)':C.hint, marginTop:2 }}>
+                  {MONTH_ES[d.getMonth()].slice(0,3)}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      <button onClick={onNext} disabled={!sel} style={{ ...S.primaryBtn, opacity:sel?1:.45, cursor:sel?'pointer':'not-allowed' }}>
+        Ver horarios →
+      </button>
+    </div>
+  );
+}
+
+function Step3({ pickedServices, pickedSlots, setPickedSlots, attendees, date, schedule, onNext, onBack }) {
+  const [bookedSlots, setBookedSlots] = useState([]);
+  const [loading, setLoading]         = useState(true);
+  const [blockedTimes, setBlockedTimes] = useState([]);
+  // ── MEJORA: feedback visual al seleccionar slot ──
+  const [justSelected, setJustSelected] = useState(null);
+  const key         = jsToKey(date.getDay());
+  const daySchedule = schedule[key];
+
+  useEffect(()=>{
+    const fetch = async () => {
+      setLoading(true);
+      const [{ data:appts }, { data:blocked }] = await Promise.all([
+        supabase.from('appointments').select('appt_time').eq('appt_date',toDateStr(date)).neq('status','cancelled'),
+        supabase.from('blocked_times').select('slot_time').eq('block_date',toDateStr(date)),
+      ]);
+      setBookedSlots((appts||[]).map(a=>a.appt_time.slice(0,5)));
+      setBlockedTimes((blocked||[]).map(b=>b.slot_time?.slice(0,5)).filter(Boolean));
+      setLoading(false);
+    };
+    fetch();
+  },[date]);
+
+  const setSlotAt = (i, slot) => {
+    setPickedSlots(prev => { const n=[...prev]; n[i]=slot; return n; });
+    setJustSelected(`${i}-${slot}`);
+    setTimeout(()=>setJustSelected(null), 600);
+  };
+
+  const getState = (slot, personIndex) => {
+    if (!(daySchedule?.slots?.[slot]??false)) return 'blocked';
+    if (bookedSlots.includes(slot)) return 'booked';
+    const takenByOther = pickedSlots.some((s,i) => i!==personIndex && s===slot);
+    if (takenByOther) return 'booked';
+    if (blockedTimes.includes(slot)) return 'blocked';
+    const now = new Date();
+    const today = new Date(); today.setHours(0,0,0,0);
+    if (date.getTime() === today.getTime()) {
+      const [h, m] = slot.split(':').map(Number);
+      const slotTime = new Date(today); slotTime.setHours(h, m, 0, 0);
+      if (slotTime <= now) return 'blocked';
+    }
+    return 'available';
+  };
+
+  const canContinue = pickedSlots.every(s => s !== null);
+  if (loading) return <LoadScreen msg="Verificando disponibilidad..."/>;
+
+  return (
+    <div className="fade-up" style={{ padding:'36px 28px 36px', maxWidth:600, margin:'0 auto' }}>
+      <button onClick={onBack} style={{ ...S.ghostBtn, marginBottom:28 }}>← Volver</button>
+      <StepBar step={2}/>
+      <h2 style={S.h2}>Elige los horarios</h2>
+      <p style={{ color:C.muted, marginBottom:28, fontSize:14 }}>
+        {fmtFull(date)} · <span style={{ color:C.cobalt, fontWeight:600 }}>{attendees} {attendees===1?'persona':'personas'}</span>
+      </p>
+      {Array.from({length:attendees},(_,i)=>(
+        <div key={i} style={{ marginBottom:28 }}>
+          {attendees > 1 && (
+            <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:12 }}>
+              <div style={{ width:24, height:24, borderRadius:'50%', background:pickedSlots[i]?gradient:C.surface, border:`1.5px solid ${pickedSlots[i]?C.cobalt:C.border}`, display:'flex', alignItems:'center', justifyContent:'center', fontSize:12, fontWeight:700, color:pickedSlots[i]?'#fff':C.hint }}>{i+1}</div>
+              <span style={{ fontSize:13, fontWeight:600, color:C.deep }}>Persona {i+1}</span>
+              <span style={{ fontSize:12, color:C.muted }}>— {pickedServices[i]?.name}</span>
+              {pickedSlots[i] && <span style={{ fontSize:12, color:C.green, marginLeft:'auto' }}>✓ {pickedSlots[i]}</span>}
+            </div>
+          )}
+          {/* ── MEJORA: grid táctil más grande en móvil ── */}
+          <div className="slot-grid" style={{ display:'grid', gridTemplateColumns:'repeat(3,1fr)', gap:10 }}>
+            {ALL_SLOTS.map(slot=>{
+              const st     = getState(slot, i);
+              const chosen = pickedSlots[i]===slot;
+              const key_   = `${i}-${slot}`;
+              const bouncing = justSelected === key_;
+              return (
+                <button key={slot} disabled={st!=='available'} onClick={()=>setSlotAt(i,slot)} style={{
+                  border:`1.5px solid ${chosen?C.cobalt:st==='available'?C.border:'transparent'}`,
+                  background:chosen?gradient:st==='available'?C.white:C.surface,
+                  color:chosen?'#fff':st==='available'?C.deep:C.hint,
+                  cursor:st==='available'?'pointer':'not-allowed',
+                  fontFamily:"'Inter',sans-serif", borderRadius:12,
+                  padding:'14px 8px', fontSize:15, fontWeight:chosen?600:400,
+                  transition:'all .2s', boxShadow:chosen?`0 4px 16px ${C.cobalt}35`:'none',
+                  WebkitTapHighlightColor:'transparent',
+                  // ── feedback de selección ──
+                  transform: bouncing ? 'scale(0.94)' : chosen ? 'scale(1.03)' : 'scale(1)',
+                }}>
+                  {chosen ? <span className="check-bounce" style={{ display:'inline-block' }}>✓</span> : slot}
+                  <div style={{ fontSize:10, color:chosen?'rgba(255,255,255,.7)':C.hint, marginTop:3 }}>
+                    {st==='booked'?'Ocupado':st==='blocked'?'No disp.':'Libre'}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+          {i < attendees-1 && <div style={{ height:1, background:C.border, marginTop:24 }}/>}
+        </div>
+      ))}
+      <button onClick={onNext} disabled={!canContinue} style={{ ...S.primaryBtn, opacity:canContinue?1:.45, cursor:canContinue?'pointer':'not-allowed' }}>
+        Continuar →
+      </button>
+    </div>
+  );
+}
+
+// ── MEJORA: Step4 con validación de teléfono y cliente recurrente ─────────────
+function Step4({ pickedServices, pickedSlots, attendees, date, name, setName, phone, setPhone, prefix, setPrefix, onConfirm, onBack, saving, rateLimitErr }) {
+  const [open, setOpen]         = useState(false);
+  const [phoneErr, setPhoneErr] = useState('');
+  const [returning, setReturning] = useState(null);
+  const sel = PREFIXES.find(p=>p.code===prefix)||PREFIXES[0];
+
+  // Cargar cliente recurrente al montar
+  useEffect(()=>{
+    const saved = loadClientLocally();
+    if (saved && !name) {
+      setReturning(saved);
+    }
+  },[]);
+
+  const applyReturning = () => {
+    setName(returning.name);
+    setPhone(returning.phone);
+    setPrefix(returning.prefix || '+58');
+    setReturning(null);
+  };
+
+  const handlePhoneChange = val => {
+    const digits = val.replace(/\D/g,'');
+    setPhone(digits);
+    if (digits.length > 0) {
+      const { ok, hint } = validatePhone(prefix, digits);
+      setPhoneErr(ok ? '' : hint);
+    } else {
+      setPhoneErr('');
+    }
+  };
+
+  const phoneValid = phone.trim() && validatePhone(prefix, phone).ok;
+  const canConfirm = name.trim() && phoneValid && !saving && !rateLimitErr;
+
+  return (
+    <div className="fade-up" style={{ padding:'36px 28px 36px', maxWidth:600, margin:'0 auto' }}>
+      <button onClick={onBack} disabled={saving} style={{ ...S.ghostBtn, marginBottom:28 }}>← Volver</button>
+      <StepBar step={3}/>
+      <h2 style={S.h2}>Tus datos</h2>
+
+      {/* ── Rate limit error ── */}
+      {rateLimitErr && (
+        <div style={{ background:C.orangeBg, border:`1px solid ${C.orange}30`, borderRadius:12, padding:'14px 18px', marginBottom:20 }}>
+          <div style={{ fontSize:14, fontWeight:600, color:C.orange, marginBottom:4 }}>⏳ Demasiadas reservas</div>
+          <div style={{ fontSize:13, color:C.muted }}>Has alcanzado el límite de reservas. Intenta de nuevo en {rateLimitErr} minutos.</div>
+        </div>
+      )}
+
+      {/* ── Cliente recurrente ── */}
+      {returning && (
+        <div style={{ background:`${C.cobalt}06`, border:`1.5px solid ${C.cobalt}30`, borderRadius:12, padding:'14px 18px', marginBottom:20 }}>
+          <div style={{ fontSize:13, fontWeight:600, color:C.cobalt, marginBottom:8 }}>👋 ¿Eres tú, {returning.name}?</div>
+          <div style={{ fontSize:13, color:C.muted, marginBottom:10 }}>Reservaste antes con este dispositivo.</div>
+          <div style={{ display:'flex', gap:8 }}>
+            <button onClick={applyReturning} style={{ ...S.primaryBtn, width:'auto', padding:'8px 16px', fontSize:13 }}>
+              Sí, usar mis datos
+            </button>
+            <button onClick={()=>setReturning(null)} style={{ ...S.ghostBtn, padding:'8px 14px', fontSize:13 }}>
+              No, soy otra persona
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Resumen */}
+      <div style={{ ...S.card, marginBottom:24, borderColor:`${C.electric}30`, background:`${C.cobalt}04` }}>
+        <span style={S.label}>Resumen de tu cita</span>
+        <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', padding:'7px 0', borderTop:`1px solid ${C.border}` }}>
+          <span style={{ fontSize:13, color:C.muted }}>Fecha</span>
+          <span style={{ fontSize:13, fontWeight:500, color:C.deep }}>{fmtFull(date)}</span>
+        </div>
+        {Array.from({length:attendees},(_,i)=>(
+          <div key={i} style={{ borderTop:`1px solid ${C.border}`, paddingTop:8, marginTop:4 }}>
+            {attendees > 1 && <div style={{ fontSize:11, color:C.electric, fontWeight:600, letterSpacing:'0.1em', textTransform:'uppercase', marginBottom:6 }}>✂️ Persona {i+1}</div>}
+            {[['Servicio', pickedServices[i]?.name],['Hora', pickedSlots[i]]].map(([k,v])=>(
+              <div key={k} style={{ display:'flex', justifyContent:'space-between', padding:'5px 0' }}>
+                <span style={{ fontSize:13, color:C.muted }}>{k}</span>
+                <span style={{ fontSize:13, fontWeight:500, color:k==='Hora'?C.cobalt:C.deep }}>{v}</span>
+              </div>
+            ))}
+          </div>
+        ))}
+        <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', padding:'10px 0 0', borderTop:`1px solid ${C.border}`, marginTop:8 }}>
+          <span style={{ fontSize:14, color:C.muted }}>Total</span>
+          <span style={{ fontSize:20, fontWeight:700, color:C.cobalt, fontFamily:"'Cormorant Garamond',serif" }}>
+            ${pickedServices.reduce((s,sv)=>s+(sv?.price||0),0)}
+          </span>
+        </div>
+      </div>
+
+      <div style={{ display:'grid', gap:18, marginBottom:28 }}>
+        <div>
+          <label style={S.label}>Nombre completo</label>
+          <input type="text" placeholder="Tu nombre" value={name} onChange={e=>setName(e.target.value)} disabled={saving}/>
+        </div>
+        <div>
+          <label style={S.label}>WhatsApp</label>
+          <div style={{ display:'flex', gap:8 }}>
+            <div style={{ position:'relative', flexShrink:0 }}>
+              <button onClick={()=>setOpen(o=>!o)} disabled={saving} style={{ height:48, padding:'0 12px', background:C.white, border:`1.5px solid ${open?C.cobalt:C.border}`, borderRadius:10, cursor:'pointer', fontFamily:"'Inter',sans-serif", fontSize:14, color:C.deep, display:'flex', alignItems:'center', gap:6, whiteSpace:'nowrap', transition:'border-color .2s', WebkitTapHighlightColor:'transparent' }}>
+                <span>{sel.flag}</span>
+                <span style={{ fontWeight:500 }}>{sel.code}</span>
+                <span style={{ fontSize:10, color:C.hint }}>▼</span>
+              </button>
+              {open && (
+                <div style={{ position:'absolute', top:'calc(100% + 4px)', left:0, background:C.white, border:`1.5px solid ${C.border}`, borderRadius:12, zIndex:50, minWidth:200, boxShadow:'0 8px 24px rgba(10,22,40,.12)', maxHeight:220, overflowY:'auto' }}>
+                  {PREFIXES.map(p=>(
+                    <button key={p.code} onClick={()=>{ setPrefix(p.code); setOpen(false); setPhoneErr(''); }} style={{ width:'100%', padding:'10px 14px', background:p.code===prefix?`${C.cobalt}08`:C.white, border:'none', cursor:'pointer', fontFamily:"'Inter',sans-serif", fontSize:14, color:p.code===prefix?C.cobalt:C.deep, display:'flex', alignItems:'center', gap:10, textAlign:'left', fontWeight:p.code===prefix?600:400, WebkitTapHighlightColor:'transparent' }}>
+                      <span>{p.flag}</span>
+                      <span style={{ flex:1 }}>{p.label}</span>
+                      <span style={{ color:C.hint, fontSize:13 }}>{p.code}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div style={{ flex:1 }}>
+              <input type="tel" inputMode="numeric" pattern="[0-9]*"
+                placeholder={PHONE_RULES[prefix]?.hint || '04125789237'}
+                value={phone}
+                onChange={e=>handlePhoneChange(e.target.value)}
+                disabled={saving}
+                style={{ borderColor: phoneErr ? C.red : undefined }}
+              />
+              {/* ── Error de validación inline ── */}
+              {phoneErr && (
+                <div className="field-error">
+                  <span>⚠</span> {phoneErr}
+                </div>
+              )}
+            </div>
+          </div>
+          {!phoneErr && <div style={{ fontSize:11, color:C.hint, marginTop:6 }}>Solo los dígitos, sin el código de país. Ej: {PHONE_RULES[prefix]?.hint || '4125789237'}</div>}
+        </div>
+      </div>
+
+      <button onClick={onConfirm} disabled={!canConfirm} style={{ ...S.primaryBtn, opacity:canConfirm?1:.45, cursor:canConfirm?'pointer':'not-allowed', display:'flex', alignItems:'center', justifyContent:'center', gap:10 }}>
+        {saving?<><Spinner size={18}/> Guardando...</>:'Confirmar cita ✦'}
+      </button>
+      <p style={{ fontSize:12, color:C.hint, textAlign:'center', marginTop:12, lineHeight:1.6 }}>
+        Recibirás confirmación por WhatsApp al número indicado
+      </p>
+    </div>
+  );
+}
+
+function Step5({ pickedServices, pickedSlots, attendees, date, name, onReset }) {
+  const total = pickedServices.reduce((s,sv)=>s+(sv?.price||0),0);
+
+  // ── MEJORA: Mensaje de recordatorio para el barbero ──────────────────────────
+  const sendReminderMsg = () => {
+    let msg = `Hola, acabo de reservar ${attendees>1?`${attendees} citas`:'una cita'} en La Aldea Estudio 💈\n\n`;
+    msg += `👤 Nombre: ${name.trim()}\n📅 Fecha: ${fmtFull(date)}\n`;
+    Array.from({length:attendees},(_,i)=>{
+      if (attendees > 1) msg += `\n✂️ Persona ${i+1}`;
+      msg += `\n⏰ Hora: ${pickedSlots[i]}\n💈 Servicio: ${pickedServices[i]?.name}\n`;
+    });
+    msg += `\nPor favor confirma ${attendees>1?'mis citas':'mi cita'}. ¡Gracias!`;
+    window.open(`https://wa.me/${OWNER_WHATSAPP}?text=${encodeURIComponent(msg)}`,'_blank');
+  };
+
+  return (
+    <div className="fade-up" style={{ padding:'64px 28px 48px', maxWidth:500, margin:'0 auto', textAlign:'center' }}>
+      <div style={{ width:84, height:84, borderRadius:'50%', background:gradient, display:'flex', alignItems:'center', justifyContent:'center', margin:'0 auto 32px', fontSize:32, color:'#fff', animation:'popIn .4s cubic-bezier(.175,.885,.32,1.275) forwards', boxShadow:`0 8px 32px ${C.cobalt}50` }}>✓</div>
+      <h2 style={{ fontFamily:"'Cormorant Garamond',serif", fontSize:36, fontWeight:700, color:C.deep, marginBottom:10 }}>
+        {attendees>1?'¡Citas confirmadas!':'¡Cita confirmada!'}
+      </h2>
+      <p style={{ color:C.muted, marginBottom:32, fontSize:15, lineHeight:1.6 }}>
+        Hola <strong style={{ color:C.deep }}>{name}</strong>, te esperamos en La Aldea Estudio.
+      </p>
+      <div style={{ ...S.card, border:`1.5px solid ${C.electric}30`, background:`${C.cobalt}04`, marginBottom:24, textAlign:'left' }}>
+        <div style={{ display:'flex', alignItems:'center', gap:16, padding:'12px 0', borderBottom:`1px solid ${C.border}` }}>
+          <div style={{ width:36, height:36, borderRadius:9, background:C.surface, display:'flex', alignItems:'center', justifyContent:'center', fontSize:16, flexShrink:0 }}>📅</div>
+          <div>
+            <div style={{ fontSize:10, color:C.hint, letterSpacing:'0.12em', textTransform:'uppercase', fontWeight:500 }}>Fecha</div>
+            <div style={{ fontWeight:600, color:C.deep, fontSize:15 }}>{fmtFull(date)}</div>
+          </div>
+        </div>
+        {Array.from({length:attendees},(_,i)=>(
+          <div key={i} style={{ borderBottom:i<attendees-1?`1px solid ${C.border}`:'none' }}>
+            {attendees>1 && <div style={{ fontSize:11, color:C.electric, fontWeight:600, letterSpacing:'0.1em', textTransform:'uppercase', padding:'10px 0 4px' }}>✂️ Persona {i+1}</div>}
+            {[['⏰','Hora',pickedSlots[i]],['💈','Servicio',pickedServices[i]?.name]].map(([icon,k,v])=>(
+              <div key={k} style={{ display:'flex', alignItems:'center', gap:16, padding:'10px 0' }}>
+                <div style={{ width:36, height:36, borderRadius:9, background:C.surface, display:'flex', alignItems:'center', justifyContent:'center', fontSize:16, flexShrink:0 }}>{icon}</div>
+                <div>
+                  <div style={{ fontSize:10, color:C.hint, letterSpacing:'0.12em', textTransform:'uppercase', fontWeight:500 }}>{k}</div>
+                  <div style={{ fontWeight:600, color:k==='Hora'?C.cobalt:C.deep, fontSize:15 }}>{v}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        ))}
+        <div style={{ borderTop:`1px solid ${C.border}`, padding:'10px 0 0', display:'flex', justifyContent:'space-between', alignItems:'center' }}>
+          <span style={{ fontSize:13, color:C.muted }}>Total</span>
+          <span style={{ fontSize:20, fontWeight:700, color:C.cobalt, fontFamily:"'Cormorant Garamond',serif" }}>${total}</span>
+        </div>
+      </div>
+      <div style={{ background:`${C.electric}0A`, border:`1.5px solid ${C.electric}25`, borderRadius:12, padding:18, marginBottom:16, textAlign:'left' }}>
+        <div style={{ fontSize:12, color:C.electric, marginBottom:8, fontWeight:600 }}>📱 SE ABRIÓ WHATSAPP</div>
+        <div style={{ fontSize:14, color:C.muted, lineHeight:1.8 }}>El mensaje ya está redactado. <strong style={{color:C.deep}}>Solo dale Enviar</strong> para notificar al barbero. 👆</div>
+      </div>
+      <button onClick={sendReminderMsg} style={{ ...S.primaryBtn, marginBottom:12, background:`linear-gradient(135deg,#25D366,#128C7E)`, boxShadow:'0 4px 20px #25D36640' }}>
+        📲 Enviar mensaje al barbero
+      </button>
+      <button onClick={onReset} style={{ ...S.ghostBtn, width:'100%', textAlign:'center', padding:'12px' }}>
+        Hacer otra reserva
+      </button>
+    </div>
+  );
+}
+
+function AdminLogin({ onSuccess, onBack }) {
+  const [email, setEmail]     = useState('');
+  const [pass, setPass]       = useState('');
+  const [err, setErr]         = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const submit = async () => {
+    if (!email.trim() || !pass.trim()) return;
+    setLoading(true); setErr('');
+    const { error } = await supabase.auth.signInWithPassword({ email, password: pass });
+    if (error) { setErr('Credenciales incorrectas'); setLoading(false); }
+    else { onSuccess(); setLoading(false); }
+  };
+
+  return (
+    <div style={{ minHeight:'100vh', display:'flex', alignItems:'center', justifyContent:'center', padding:28, background:C.bg }}>
+      <div style={{ width:'100%', maxWidth:340 }}>
+        <div style={{ textAlign:'center', marginBottom:36 }}>
+          <div style={{ width:56, height:56, borderRadius:16, background:gradient, display:'flex', alignItems:'center', justifyContent:'center', margin:'0 auto 16px', boxShadow:`0 8px 24px ${C.cobalt}40` }}>
+            <span style={{ color:'#fff', fontSize:24, fontWeight:700, fontFamily:"'Cormorant Garamond',serif", fontStyle:'italic' }}>A</span>
+          </div>
+          <div style={{ fontFamily:"'Cormorant Garamond',serif", fontSize:24, color:C.deep, fontWeight:700 }}>La Aldea</div>
+          <div style={{ fontSize:10, letterSpacing:'0.35em', color:C.hint, textTransform:'uppercase' }}>Panel de administración</div>
+        </div>
+        <div style={{ ...S.card, padding:28 }}>
+          <div style={{ marginBottom:16 }}>
+            <label style={S.label}>Correo</label>
+            <input type="text" placeholder="admin@laaldea.com" value={email} onChange={e=>setEmail(e.target.value)} onKeyDown={e=>e.key==='Enter'&&submit()}/>
+          </div>
+          <div style={{ marginBottom: err ? 8 : 20 }}>
+            <label style={S.label}>Contraseña</label>
+            <input type="password" placeholder="••••••••" value={pass} onChange={e=>setPass(e.target.value)} onKeyDown={e=>e.key==='Enter'&&submit()}/>
+          </div>
+          {err && <div style={{ fontSize:13, color:C.red, background:C.redBg, padding:'8px 12px', borderRadius:8, marginBottom:16 }}>{err}</div>}
+          <button onClick={submit} disabled={loading} style={{ ...S.primaryBtn, marginBottom:12, opacity:loading?0.6:1, display:'flex', alignItems:'center', justifyContent:'center', gap:8 }}>
+            {loading ? <><Spinner size={16}/> Entrando...</> : 'Entrar'}
+          </button>
+          <button onClick={onBack} style={{ ...S.ghostBtn, width:'100%', textAlign:'center', padding:'11px' }}>Volver al inicio</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SlotModal({ dayKey, dayLabel, slot, currentOn, blockedDates, bookedSlotDates, onAllDays, onSpecificDate, onClose, saving }) {
+  const [mode, setMode] = useState(null);
+  const today = new Date(); today.setHours(0,0,0,0);
+  const dates = Array.from({length:28},(_,i)=>{ const d=new Date(today); d.setDate(today.getDate()+i); return d; });
+  const matchDates = dates.filter(d => jsToKey(d.getDay()) === parseInt(dayKey));
+  const hasBookingOnAllDays = matchDates.some(d => bookedSlotDates.includes(toDateStr(d)+':'+slot));
+
+  return (
+    <div style={{ position:'fixed', inset:0, background:'rgba(10,22,40,.52)', display:'flex', alignItems:'flex-end', justifyContent:'center', zIndex:999 }}
+      onClick={e=>{ if(e.target===e.currentTarget) onClose(); }}>
+      <div className="fade-up" style={{ background:C.white, borderRadius:'20px 20px 0 0', padding:'24px 24px 44px', width:'100%', maxWidth:500 }}>
+        <div style={{ width:36, height:4, background:C.border, borderRadius:2, margin:'0 auto 24px' }}/>
+        <div style={{ display:'flex', alignItems:'center', gap:14, marginBottom:6 }}>
+          <div style={{ width:44, height:44, borderRadius:12, flexShrink:0, background:currentOn?`${C.red}10`:`${C.cobalt}10`, border:`1.5px solid ${currentOn?C.red+'30':C.cobalt+'30'}`, display:'flex', alignItems:'center', justifyContent:'center', fontFamily:"'Cormorant Garamond',serif", fontSize:18, fontWeight:700, color:currentOn?C.red:C.cobalt }}>{slot.slice(0,2)}</div>
+          <div>
+            <div style={{ fontFamily:"'Cormorant Garamond',serif", fontSize:20, fontWeight:700, color:C.deep }}>{currentOn?'Bloquear':'Activar'} las {slot}</div>
+            <div style={{ fontSize:13, color:C.muted }}>¿Solo este día o todos los {dayLabel}s?</div>
+          </div>
+        </div>
+        <div style={{ height:1, background:C.border, margin:'18px 0' }}/>
+        {mode===null && (
+          <div style={{ display:'grid', gap:10 }}>
+            {currentOn && hasBookingOnAllDays ? (
+              <div style={{ background:C.surface, borderRadius:12, padding:'14px 18px', border:`1.5px solid ${C.border}` }}>
+                <div style={{ fontSize:14, fontWeight:600, color:C.hint, marginBottom:4 }}>Todos los {dayLabel}s</div>
+                <div style={{ fontSize:12, color:C.red }}>⚠️ Hay citas confirmadas próximas — cancélalas primero</div>
+              </div>
+            ) : (
+              <button onClick={onAllDays} disabled={saving} style={{ background:currentOn?`${C.red}08`:gradient, border:currentOn?`1.5px solid ${C.red}30`:'none', color:currentOn?C.red:'#fff', borderRadius:12, padding:'14px 18px', cursor:'pointer', fontFamily:"'Inter',sans-serif", transition:'all .2s', display:'flex', alignItems:'center', justifyContent:'space-between', boxShadow:currentOn?'none':`0 4px 16px ${C.cobalt}40`, WebkitTapHighlightColor:'transparent' }}>
+                <div style={{ textAlign:'left' }}>
+                  <div style={{ fontSize:15, fontWeight:600 }}>Todos los {dayLabel}s</div>
+                  <div style={{ fontSize:12, opacity:.75, marginTop:2 }}>{currentOn?'Bloquea permanentemente este horario':'Activa permanentemente este horario'}</div>
+                </div>
+                <span style={{ fontSize:18 }}>→</span>
+              </button>
+            )}
+            <button onClick={()=>setMode('date')} disabled={saving} style={{ background:C.white, border:`1.5px solid ${C.cobalt}30`, color:C.cobalt, borderRadius:12, padding:'14px 18px', cursor:'pointer', fontFamily:"'Inter',sans-serif", transition:'all .2s', display:'flex', alignItems:'center', justifyContent:'space-between', WebkitTapHighlightColor:'transparent' }}>
+              <div style={{ textAlign:'left' }}>
+                <div style={{ fontSize:15, fontWeight:600 }}>Un {dayLabel} específico</div>
+                <div style={{ fontSize:12, color:C.muted, marginTop:2 }}>Elige la fecha exacta</div>
+              </div>
+              <span style={{ fontSize:18 }}>→</span>
+            </button>
+            <button onClick={onClose} style={{ background:'transparent', border:'none', color:C.hint, cursor:'pointer', padding:'10px', fontFamily:"'Inter',sans-serif", fontSize:14 }}>Cancelar</button>
+          </div>
+        )}
+        {mode==='date' && (
+          <div>
+            <button onClick={()=>setMode(null)} style={{ ...S.ghostBtn, marginBottom:18, fontSize:13 }}>← Atrás</button>
+            <div style={{ fontSize:11, color:C.muted, marginBottom:14, letterSpacing:'0.14em', textTransform:'uppercase', fontWeight:500 }}>Próximos {dayLabel}s</div>
+            <div style={{ display:'grid', gridTemplateColumns:'repeat(2,1fr)', gap:10 }}>
+              {matchDates.map((d,i)=>{
+                const ds = toDateStr(d);
+                const isBlocked  = blockedDates.includes(ds+':'+slot);
+                const hasBooking = bookedSlotDates.includes(ds+':'+slot);
+                const canBlock   = currentOn && !hasBooking;
+                const clickable  = isBlocked || canBlock;
+                return (
+                  <button key={i} onClick={()=>clickable&&!saving&&onSpecificDate(d,isBlocked)} disabled={saving||!clickable} style={{ background:hasBooking&&currentOn?C.surface:isBlocked?`${C.red}08`:`${C.cobalt}06`, border:`1.5px solid ${hasBooking&&currentOn?C.border:isBlocked?C.red+'35':C.cobalt+'25'}`, borderRadius:12, padding:'13px 16px', cursor:clickable&&!saving?'pointer':'not-allowed', fontFamily:"'Inter',sans-serif", transition:'all .2s', textAlign:'left', opacity:hasBooking&&currentOn?.6:1, WebkitTapHighlightColor:'transparent' }}>
+                    <div style={{ fontSize:14, fontWeight:600, color:isBlocked?C.red:hasBooking&&currentOn?C.hint:C.cobalt }}>{fmtDate(d)}</div>
+                    <div style={{ fontSize:11, color:C.muted, marginTop:4 }}>{hasBooking&&currentOn?'⛔ Cita reservada':isBlocked?'🔒 Bloqueado':'✓ Libre'}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── MEJORA: Lazy loading en imágenes de galería ───────────────────────────────
+function LazyImage({ src, alt, style, onClick }) {
+  const ref = useRef(null);
+  const [loaded, setLoaded] = useState(false);
+  const [inView, setInView] = useState(false);
+
+  useEffect(()=>{
+    if (!ref.current) return;
+    const obs = new IntersectionObserver(([e])=>{ if(e.isIntersecting){ setInView(true); obs.disconnect(); } }, { threshold:0.1 });
+    obs.observe(ref.current);
+    return ()=>obs.disconnect();
+  },[]);
+
+  return (
+    <div ref={ref} style={{ position:'relative', ...style }}>
+      {!loaded && <div className="skeleton" style={{ position:'absolute', inset:0, borderRadius:'inherit' }}/>}
+      {inView && (
+        <img
+          src={src} alt={alt} loading="lazy"
+          onLoad={()=>setLoaded(true)}
+          onClick={onClick}
+          style={{ width:'100%', height:'100%', objectFit:'cover', display:'block', opacity:loaded?1:0, transition:'opacity .3s', cursor:onClick?'pointer':undefined }}
+        />
+      )}
+    </div>
+  );
+}
+
+function GallerySection({ gallery }) {
+  const [current, setCurrent] = useState(0);
+  const [lightbox, setLightbox] = useState(null);
+  const [paused, setPaused] = useState(false);
+  const [dragStart, setDragStart] = useState(null);
+  const timerRef = useRef(null);
+
+  useEffect(()=>{
+    if (!gallery || gallery.length <= 1 || paused || lightbox !== null) return;
+    timerRef.current = setInterval(()=>{ setCurrent(c=>(c+1)%gallery.length); }, 4000);
+    return ()=>clearInterval(timerRef.current);
+  },[gallery, paused, lightbox]);
+
+  if (!gallery || gallery.length===0) return null;
+
+  const goTo = i => { clearInterval(timerRef.current); setPaused(true); setCurrent(i); setTimeout(()=>setPaused(false),6000); };
+  const prev = () => goTo((current-1+gallery.length)%gallery.length);
+  const next = () => goTo((current+1)%gallery.length);
+  const onTouchStart = e => setDragStart(e.touches[0].clientX);
+  const onTouchEnd   = e => { if(dragStart===null) return; const d=dragStart-e.changedTouches[0].clientX; if(d>40) next(); else if(d<-40) prev(); setDragStart(null); };
+
+  return (
+    <div style={{ marginBottom:40 }}>
+      <div style={{ display:'flex', alignItems:'center', gap:10, padding:'0 28px', maxWidth:600, margin:'0 auto 20px' }}>
+        <div style={{ height:1, flex:1, background:C.border }}/>
+        <span style={{ fontSize:11, letterSpacing:'0.22em', color:C.muted, textTransform:'uppercase', fontWeight:500 }}>Nuestro trabajo</span>
+        <div style={{ height:1, flex:1, background:C.border }}/>
+      </div>
+      <div style={{ position:'relative', touchAction:'pan-y', userSelect:'none' }}
+        onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}
+        onMouseEnter={()=>setPaused(true)} onMouseLeave={()=>setPaused(false)}>
+        <div style={{ padding:'0 20px', maxWidth:640, margin:'0 auto' }}>
+          <div style={{ position:'relative', borderRadius:20, overflow:'hidden', aspectRatio:'4/5', boxShadow:`0 16px 48px rgba(10,22,40,.22)`, background:C.surface }}>
+            {gallery.map((img,i)=>(
+              <div key={img.id} style={{ position:'absolute', inset:0, opacity:i===current?1:0, transition:'opacity .55s cubic-bezier(.4,0,.2,1)' }}>
+                {/* ── Lazy loading de imagen principal ── */}
+                <LazyImage src={img.image_url} alt={img.caption||`corte ${i+1}`} onClick={()=>setLightbox(i)} style={{ position:'absolute', inset:0 }}/>
+                <div style={{ position:'absolute', bottom:0, left:0, right:0, height:'45%', background:'linear-gradient(transparent, rgba(10,22,40,.55))', pointerEvents:'none' }}/>
+                <div style={{ position:'absolute', top:14, right:14, background:'rgba(10,22,40,.5)', backdropFilter:'blur(8px)', color:'#fff', fontSize:12, fontWeight:600, padding:'4px 10px', borderRadius:20, letterSpacing:'0.05em', pointerEvents:'none' }}>
+                  {i+1} / {gallery.length}
+                </div>
+                {img.caption && <div style={{ position:'absolute', bottom:16, left:16, right:16, color:'#fff', fontSize:14, fontWeight:500, lineHeight:1.4, pointerEvents:'none' }}>{img.caption}</div>}
+              </div>
+            ))}
+            <button onClick={e=>{e.stopPropagation();prev();}} style={{ position:'absolute', left:12, top:'50%', transform:'translateY(-50%)', width:42, height:42, borderRadius:'50%', background:'rgba(255,255,255,.9)', border:'none', cursor:'pointer', fontSize:20, color:C.deep, display:'flex', alignItems:'center', justifyContent:'center', boxShadow:'0 2px 12px rgba(10,22,40,.2)', zIndex:3, transition:'all .2s', WebkitTapHighlightColor:'transparent' }}>‹</button>
+            <button onClick={e=>{e.stopPropagation();next();}} style={{ position:'absolute', right:12, top:'50%', transform:'translateY(-50%)', width:42, height:42, borderRadius:'50%', background:'rgba(255,255,255,.9)', border:'none', cursor:'pointer', fontSize:20, color:C.deep, display:'flex', alignItems:'center', justifyContent:'center', boxShadow:'0 2px 12px rgba(10,22,40,.2)', zIndex:3, transition:'all .2s', WebkitTapHighlightColor:'transparent' }}>›</button>
+          </div>
+        </div>
+        {gallery.length > 1 && (
+          <div style={{ display:'flex', justifyContent:'center', gap:8, marginTop:14, padding:'0 20px', flexWrap:'wrap' }}>
+            {gallery.map((_,i)=>(
+              <div key={i} onClick={()=>goTo(i)} style={{ width:i===current?24:8, height:8, borderRadius:4, background:i===current?C.cobalt:C.border, cursor:'pointer', transition:'all .35s cubic-bezier(.4,0,.2,1)', boxShadow:i===current?`0 0 10px ${C.cobalt}70`:'none' }}/>
+            ))}
+          </div>
+        )}
+      </div>
+      {lightbox!==null && (
+        <div onClick={()=>setLightbox(null)} style={{ position:'fixed', inset:0, background:'rgba(10,22,40,.96)', display:'flex', alignItems:'center', justifyContent:'center', zIndex:1000, padding:20 }}>
+          <div onClick={e=>e.stopPropagation()} style={{ maxWidth:560, width:'100%' }}>
+            <div style={{ position:'relative', borderRadius:18, overflow:'hidden', aspectRatio:'4/5', boxShadow:'0 24px 64px rgba(0,0,0,.5)' }}>
+              <img src={gallery[lightbox].image_url} alt="" style={{ width:'100%', height:'100%', objectFit:'cover', display:'block' }}/>
+            </div>
+            {gallery[lightbox].caption && <div style={{ textAlign:'center', color:'rgba(255,255,255,.75)', marginTop:12, fontSize:14 }}>{gallery[lightbox].caption}</div>}
+            <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginTop:16, gap:10 }}>
+              <button onClick={()=>setLightbox(l=>(l-1+gallery.length)%gallery.length)} style={{ flex:1, background:'rgba(255,255,255,.1)', border:'none', color:'#fff', padding:'12px', borderRadius:12, cursor:'pointer', fontSize:22, WebkitTapHighlightColor:'transparent' }}>‹</button>
+              <span style={{ color:'rgba(255,255,255,.45)', fontSize:13, whiteSpace:'nowrap' }}>{lightbox+1} / {gallery.length}</span>
+              <button onClick={()=>setLightbox(l=>(l+1)%gallery.length)} style={{ flex:1, background:'rgba(255,255,255,.1)', border:'none', color:'#fff', padding:'12px', borderRadius:12, cursor:'pointer', fontSize:22, WebkitTapHighlightColor:'transparent' }}>›</button>
+            </div>
+            <button onClick={()=>setLightbox(null)} style={{ display:'block', width:'100%', marginTop:10, background:'rgba(255,255,255,.06)', border:'none', color:'rgba(255,255,255,.45)', padding:'10px', borderRadius:12, cursor:'pointer', fontSize:13, WebkitTapHighlightColor:'transparent' }}>✕ Cerrar</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Step1({ pickedServices, setPickedServices, attendees, changeAttendees, onNext, services, gallery, loading }) {
+  if (loading) return <LoadScreen msg="Cargando servicios..."/>;
+  const canContinue = pickedServices.every(s => s !== null);
+  const setSvcAt = (i, sv) => { setPickedServices(prev => { const n=[...prev]; n[i]=sv; return n; }); };
+
+  return (
+    <div className="fade-up" style={{ paddingBottom:32 }}>
+      <div style={{ padding:'52px 28px 40px', maxWidth:600, margin:'0 auto' }}>
+        <span style={S.tag}>✦ Reserva tu cita</span>
+        <h1 style={{ fontFamily:"'Cormorant Garamond',serif", fontSize:48, fontWeight:700, color:C.deep, lineHeight:1.05 }}>
+          El arte del<br/><em style={{ color:C.electric }}>buen corte</em>
+        </h1>
+        <p style={{ color:C.muted, marginTop:12, fontSize:15, lineHeight:1.7 }}>Elige tu servicio y reserva en minutos.</p>
+      </div>
+      <GallerySection gallery={gallery}/>
+      <div style={{ padding:'0 28px 28px', maxWidth:600, margin:'0 auto' }}>
+        <div style={{ ...S.card, display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:28, border:`1.5px solid ${attendees>1?C.cobalt+'50':C.border}`, background:attendees>1?`${C.cobalt}04`:C.white }}>
+          <div>
+            <div style={{ fontWeight:600, color:C.deep, fontSize:15 }}>👥 ¿Cuántas personas?</div>
+            <div style={{ fontSize:12, color:C.muted, marginTop:3 }}>Cada una elige su servicio y horario</div>
+          </div>
+          <div style={{ display:'flex', alignItems:'center', gap:12 }}>
+            <button onClick={()=>changeAttendees(attendees-1)} disabled={attendees<=1} style={{ width:32, height:32, borderRadius:'50%', background:attendees<=1?C.surface:gradient, border:'none', color:attendees<=1?C.hint:'#fff', fontSize:20, cursor:attendees<=1?'not-allowed':'pointer', display:'flex', alignItems:'center', justifyContent:'center', fontWeight:700, boxShadow:attendees>1?`0 2px 8px ${C.cobalt}40`:'none', WebkitTapHighlightColor:'transparent' }}>−</button>
+            <span style={{ fontFamily:"'Cormorant Garamond',serif", fontSize:26, fontWeight:700, color:C.cobalt, minWidth:20, textAlign:'center' }}>{attendees}</span>
+            <button onClick={()=>changeAttendees(attendees+1)} disabled={attendees>=6} style={{ width:32, height:32, borderRadius:'50%', background:attendees>=6?C.surface:gradient, border:'none', color:attendees>=6?C.hint:'#fff', fontSize:20, cursor:attendees>=6?'not-allowed':'pointer', display:'flex', alignItems:'center', justifyContent:'center', fontWeight:700, boxShadow:attendees<6?`0 2px 8px ${C.cobalt}40`:'none', WebkitTapHighlightColor:'transparent' }}>+</button>
+          </div>
+        </div>
+        {Array.from({length:attendees},(_,i)=>(
+          <div key={i} style={{ marginBottom:24 }}>
+            {attendees > 1 && (
+              <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:12 }}>
+                <div style={{ width:24, height:24, borderRadius:'50%', background:pickedServices[i]?gradient:C.surface, border:`1.5px solid ${pickedServices[i]?C.cobalt:C.border}`, display:'flex', alignItems:'center', justifyContent:'center', fontSize:12, fontWeight:700, color:pickedServices[i]?'#fff':C.hint }}>{i+1}</div>
+                <span style={{ fontSize:13, fontWeight:600, color:C.deep }}>Persona {i+1}</span>
+                {pickedServices[i] && <span style={{ fontSize:12, color:C.green }}>✓ {pickedServices[i].name}</span>}
+              </div>
+            )}
+            {(!pickedServices[i] || attendees===1) && (
+              <div style={{ display:'grid', gap:8 }}>
+                {services.map(sv=>(
+                  <div key={sv.id} onClick={()=>setSvcAt(i,sv)} style={{
+                    background:C.white, borderRadius:14, overflow:'hidden', cursor:'pointer',
+                    border:`1.5px solid ${pickedServices[i]?.id===sv.id?C.cobalt:C.border}`,
+                    boxShadow:pickedServices[i]?.id===sv.id?`0 4px 20px ${C.cobalt}20`:'0 1px 4px rgba(10,22,40,.06)',
+                    transition:'all .2s', display:'flex', WebkitTapHighlightColor:'transparent',
+                  }}>
+                    <div style={{ width:72, flexShrink:0, background:C.surface, overflow:'hidden' }}>
+                      {sv.image_url
+                        ? <LazyImage src={sv.image_url} alt={sv.name} style={{ width:72, height:'100%', minHeight:72 }}/>
+                        : <div style={{ width:'100%', height:'100%', display:'flex', alignItems:'center', justifyContent:'center', fontSize:24, minHeight:72 }}>{['💈','🪒','👑','🏆'][sv.id%4]}</div>
+                      }
+                    </div>
+                    <div style={{ padding:'12px 14px', flex:1, display:'flex', justifyContent:'space-between', alignItems:'center' }}>
+                      <div>
+                        <div style={{ fontFamily:"'Cormorant Garamond',serif", fontSize:17, fontWeight:700, color:C.deep, marginBottom:2 }}>{sv.name}</div>
+                        <div style={{ fontSize:12, color:C.muted }}>{sv.description}</div>
+                      </div>
+                      <div style={{ textAlign:'right', flexShrink:0, marginLeft:12 }}>
+                        <div style={{ color:C.cobalt, fontWeight:700, fontSize:17, fontFamily:"'Cormorant Garamond',serif" }}>${sv.price}</div>
+                        <div style={{ fontSize:11, color:C.hint }}>{sv.duration_min} min</div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            {pickedServices[i] && attendees > 1 && (
+              <button onClick={()=>setSvcAt(i,null)} style={{ ...S.ghostBtn, fontSize:12, padding:'6px 12px', marginTop:4 }}>
+                Cambiar servicio
+              </button>
+            )}
+          </div>
+        ))}
+        <button onClick={onNext} disabled={!canContinue} style={{ ...S.primaryBtn, opacity:canContinue?1:.45, cursor:canContinue?'pointer':'not-allowed', marginTop:8 }}>
+          Continuar →
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function MediaTab({ services, gallery, logoUrl, onRefresh }) {
+  const [logoUploading, setLogoUploading] = useState(false);
+  const [uploading, setUploading]         = useState(false);
+  const [msg, setMsg]                     = useState(null);
+  const [editService, setEditService]     = useState({});
+  const [savingService, setSavingService] = useState(null);
+  const [confirmDelete, setConfirmDelete] = useState(null);
+  const [deletingId, setDeletingId]       = useState(null);
+  const [showAddForm, setShowAddForm]     = useState(false);
+  const [newSvc, setNewSvc]               = useState({ name:'', description:'', price:'', duration_min:60 });
+  const [addingSvc, setAddingSvc]         = useState(false);
+
+  const showMsg = (text, type='ok') => { setMsg({text,type}); setTimeout(()=>setMsg(null),3000); };
+
+  const uploadFile = async (file, folder) => {
+    const ext  = file.name.split('.').pop();
+    const path = `${folder}/${Date.now()}.${ext}`;
+    const { error } = await supabase.storage.from('la-aldea-images').upload(path, file, { upsert:true });
+    if (error) throw error;
+    const { data:{ publicUrl } } = supabase.storage.from('la-aldea-images').getPublicUrl(path);
+    return publicUrl;
+  };
+
+  const handleServiceImage = async (serviceId, file) => {
+    if (!file) return; setUploading(true);
+    try {
+      const url = await uploadFile(file, 'services');
+      await supabase.from('services').update({ image_url: url }).eq('id', serviceId);
+      showMsg('Imagen actualizada ✓'); onRefresh();
+    } catch { showMsg('Error al subir imagen','err'); }
+    setUploading(false);
+  };
+  const removeServiceImage = async (serviceId) => {
+    await supabase.from('services').update({ image_url: null }).eq('id', serviceId);
+    showMsg('Imagen eliminada'); onRefresh();
+  };
+  const getEdit = (id, field, original) => editService[id]?.[field] ?? String(original);
+  const setEdit = (id, field, value) => setEditService(prev => ({ ...prev, [id]: { ...prev[id], [field]: value } }));
+  const hasChanges = sv => {
+    const e = editService[sv.id]; if (!e) return false;
+    return (e.name !== undefined && e.name !== sv.name) ||
+           (e.description !== undefined && e.description !== (sv.description||'')) ||
+           (e.price !== undefined && String(e.price) !== String(sv.price));
+  };
+  const saveService = async sv => {
+    const e = editService[sv.id] || {};
+    const updates = {};
+    if (e.name !== undefined && e.name !== sv.name) updates.name = e.name.trim();
+    if (e.description !== undefined && e.description !== (sv.description||'')) updates.description = e.description.trim();
+    if (e.price !== undefined && String(e.price) !== String(sv.price)) {
+      const p = parseInt(e.price); if (!isNaN(p) && p >= 0) updates.price = p;
+    }
+    if (!Object.keys(updates).length) return;
+    setSavingService(sv.id);
+    await supabase.from('services').update(updates).eq('id', sv.id);
+    setEditService(prev => { const n={...prev}; delete n[sv.id]; return n; });
+    showMsg('Servicio actualizado ✓'); onRefresh(); setSavingService(null);
+  };
+  const toggleService = async sv => {
+    await supabase.from('services').update({ active: !sv.active }).eq('id', sv.id);
+    showMsg(sv.active ? 'Servicio desactivado' : 'Servicio activado ✓'); onRefresh();
+  };
+  const deleteService = async id => {
+    setDeletingId(id);
+    await supabase.from('services').delete().eq('id', id);
+    setConfirmDelete(null); showMsg('Servicio eliminado'); onRefresh(); setDeletingId(null);
+  };
+  const addService = async () => {
+    if (!newSvc.name.trim() || !newSvc.price) return;
+    setAddingSvc(true);
+    const { error } = await supabase.from('services').insert({
+      name: newSvc.name.trim(), description: newSvc.description.trim(),
+      price: parseInt(newSvc.price), duration_min: parseInt(newSvc.duration_min)||60, active: true,
+    });
+    if (error) showMsg('Error al crear servicio','err');
+    else { showMsg('Servicio creado ✓'); setNewSvc({ name:'', description:'', price:'', duration_min:60 }); setShowAddForm(false); onRefresh(); }
+    setAddingSvc(false);
+  };
+  const handleGalleryUpload = async e => {
+    const files = Array.from(e.target.files||[]).slice(0, 10 - gallery.length);
+    if (!files.length) return;
+    if (gallery.length >= 10) { showMsg('Máximo 10 fotos en la galería','err'); return; }
+    setUploading(true);
+    try {
+      for (let i=0; i<files.length; i++) {
+        const url = await uploadFile(files[i], 'gallery');
+        await supabase.from('gallery').insert({ image_url: url, sort_order: gallery.length+i, active: true });
+      }
+      showMsg(`${files.length} foto(s) añadidas ✓`); onRefresh();
+    } catch { showMsg('Error al subir fotos','err'); }
+    setUploading(false); e.target.value='';
+  };
+  const deleteGalleryImg = async id => { await supabase.from('gallery').delete().eq('id',id); showMsg('Foto eliminada'); onRefresh(); };
+  const toggleGallery    = async img  => { await supabase.from('gallery').update({ active: !img.active }).eq('id',img.id); onRefresh(); };
+
+  return (
+    <div className="fade-up">
+      {msg && (
+        <div style={{ background:msg.type==='err'?C.redBg:C.greenBg, border:`1px solid ${msg.type==='err'?C.red+'30':C.green+'30'}`, borderRadius:10, padding:'10px 16px', color:msg.type==='err'?C.red:C.green, fontSize:13, marginBottom:20 }}>{msg.text}</div>
+      )}
+      <div style={{ fontSize:13, color:C.muted, fontWeight:600, letterSpacing:'0.12em', textTransform:'uppercase', marginBottom:14 }}>Logo de la barbería</div>
+      <div style={{ ...S.card, display:'flex', alignItems:'center', gap:16, marginBottom:32 }}>
+        <div style={{ width:72, height:72, borderRadius:12, overflow:'hidden', background:C.surface, border:`1.5px solid ${C.border}`, flexShrink:0, display:'flex', alignItems:'center', justifyContent:'center' }}>
+          {logoUrl ? <img src={logoUrl} alt="Logo" style={{ width:'100%', height:'100%', objectFit:'cover' }}/> : <span style={{ fontSize:28 }}>💈</span>}
+        </div>
+        <div>
+          <div style={{ fontFamily:"'Cormorant Garamond',serif", fontSize:16, fontWeight:700, color:C.deep, marginBottom:6 }}>Foto del logo</div>
+          <label style={{ ...S.ghostBtn, display:'inline-flex', alignItems:'center', gap:6, cursor:'pointer' }}>
+            {logoUploading ? <><Spinner size={13}/> Subiendo...</> : '📷 Cambiar logo'}
+            <input type="file" accept="image/*" style={{ display:'none' }} onChange={async e=>{
+              const file=e.target.files?.[0]; if(!file) return;
+              setLogoUploading(true);
+              try { const url=await uploadFile(file,'logo'); await supabase.from('settings').update({ value:url }).eq('key','logo_url'); showMsg('Logo actualizado ✓'); onRefresh(); }
+              catch { showMsg('Error al subir logo','err'); }
+              setLogoUploading(false); e.target.value='';
+            }}/>
+          </label>
+        </div>
+      </div>
+      <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:14 }}>
+        <div style={{ fontSize:13, color:C.muted, fontWeight:600, letterSpacing:'0.12em', textTransform:'uppercase' }}>Servicios</div>
+        <button onClick={()=>setShowAddForm(v=>!v)} style={{ ...S.primaryBtn, width:'auto', padding:'8px 16px', fontSize:13 }}>
+          {showAddForm ? '✕ Cancelar' : '+ Nuevo servicio'}
+        </button>
+      </div>
+      {showAddForm && (
+        <div style={{ ...S.card, marginBottom:20, border:`1.5px solid ${C.cobalt}40`, background:`${C.cobalt}04` }}>
+          <div style={{ fontFamily:"'Cormorant Garamond',serif", fontSize:17, fontWeight:700, color:C.deep, marginBottom:16 }}>Nuevo servicio</div>
+          <div style={{ display:'grid', gap:12 }}>
+            <div><label style={S.label}>Nombre *</label><input type="text" placeholder="Ej: Corte Fade" value={newSvc.name} onChange={e=>setNewSvc(p=>({...p,name:e.target.value}))}/></div>
+            <div><label style={S.label}>Descripción</label><input type="text" placeholder="Descripción breve" value={newSvc.description} onChange={e=>setNewSvc(p=>({...p,description:e.target.value}))}/></div>
+            <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:10 }}>
+              <div><label style={S.label}>Precio ($) *</label><input type="number" min="0" placeholder="0" value={newSvc.price} onChange={e=>setNewSvc(p=>({...p,price:e.target.value}))}/></div>
+              <div><label style={S.label}>Duración (min)</label><input type="number" min="15" placeholder="60" value={newSvc.duration_min} onChange={e=>setNewSvc(p=>({...p,duration_min:e.target.value}))}/></div>
+            </div>
+            <button onClick={addService} disabled={addingSvc||!newSvc.name.trim()||!newSvc.price} style={{ ...S.primaryBtn, opacity:addingSvc||!newSvc.name.trim()||!newSvc.price?.45:1, display:'flex', alignItems:'center', justifyContent:'center', gap:8 }}>
+              {addingSvc ? <><Spinner size={16}/> Creando...</> : 'Crear servicio ✦'}
+            </button>
+          </div>
+        </div>
+      )}
+      <div style={{ display:'grid', gap:12, marginBottom:36 }}>
+        {services.map(sv => (
+          <div key={sv.id} style={{ ...S.card, opacity: sv.active ? 1 : 0.6, border:`1.5px solid ${sv.active ? C.border : C.red+'50'}` }}>
+            <div style={{ display:'flex', gap:14, alignItems:'flex-start' }}>
+              <div style={{ position:'relative', flexShrink:0 }}>
+                <div style={{ width:72, height:72, borderRadius:10, overflow:'hidden', background:C.surface, border:`1.5px solid ${C.border}` }}>
+                  {sv.image_url ? <img src={sv.image_url} alt="" style={{ width:'100%', height:'100%', objectFit:'cover' }}/> : <div style={{ width:'100%', height:'100%', display:'flex', alignItems:'center', justifyContent:'center', fontSize:24 }}>{['💈','🪒','👑','🏆'][sv.id%4]}</div>}
+                </div>
+                <label style={{ position:'absolute', bottom:-6, right:-6, width:22, height:22, borderRadius:'50%', background:gradient, display:'flex', alignItems:'center', justifyContent:'center', cursor:'pointer', boxShadow:`0 2px 8px ${C.cobalt}40` }}>
+                  <span style={{ color:'#fff', fontSize:12 }}>+</span>
+                  <input type="file" accept="image/*" style={{ display:'none' }} onChange={e=>handleServiceImage(sv.id, e.target.files?.[0])}/>
+                </label>
+              </div>
+              <div style={{ flex:1, minWidth:0, display:'grid', gap:8 }}>
+                <div><label style={{ ...S.label, marginBottom:4 }}>Nombre</label><input type="text" value={getEdit(sv.id,'name',sv.name)} onChange={e=>setEdit(sv.id,'name',e.target.value)} style={{ padding:'8px 12px', fontSize:14 }}/></div>
+                <div><label style={{ ...S.label, marginBottom:4 }}>Descripción</label><input type="text" value={getEdit(sv.id,'description',sv.description||'')} onChange={e=>setEdit(sv.id,'description',e.target.value)} style={{ padding:'8px 12px', fontSize:13 }}/></div>
+                <div style={{ display:'flex', gap:8, alignItems:'center' }}>
+                  <span style={{ fontSize:13, color:C.muted }}>$</span>
+                  <input type="number" min="0" value={getEdit(sv.id,'price',sv.price)} onChange={e=>setEdit(sv.id,'price',e.target.value)} style={{ width:90, padding:'8px 12px', fontSize:14 }}/>
+                  <span style={{ fontSize:12, color:C.hint }}>{sv.duration_min} min</span>
+                </div>
+              </div>
+            </div>
+            <div style={{ display:'flex', flexWrap:'wrap', gap:8, marginTop:14, paddingTop:14, borderTop:`1px solid ${C.border}`, alignItems:'center' }}>
+              {hasChanges(sv) && (
+                <button onClick={()=>saveService(sv)} disabled={savingService===sv.id} style={{ ...S.primaryBtn, width:'auto', padding:'7px 16px', fontSize:13, display:'inline-flex', alignItems:'center', gap:6 }}>
+                  {savingService===sv.id ? <><Spinner size={13}/> Guardando...</> : '💾 Guardar'}
+                </button>
+              )}
+              <button onClick={()=>toggleService(sv)} style={{ ...S.ghostBtn, padding:'7px 14px', fontSize:12, color:sv.active?C.muted:C.green, borderColor:sv.active?C.border:C.green+'60' }}>
+                {sv.active ? '⏸ Desactivar' : '▶ Activar'}
+              </button>
+              {sv.image_url && <button onClick={()=>removeServiceImage(sv.id)} style={{ background:'transparent', border:'none', color:C.muted, cursor:'pointer', fontSize:12, padding:'7px 10px' }}>Quitar foto</button>}
+              <button onClick={()=>setConfirmDelete(sv.id)} style={{ background:'transparent', border:`1.5px solid ${C.red}35`, color:C.red, cursor:'pointer', borderRadius:10, padding:'7px 14px', fontSize:12, fontFamily:"'Inter',sans-serif", marginLeft:'auto' }}>🗑 Eliminar</button>
+            </div>
+            {confirmDelete === sv.id && (
+              <div style={{ marginTop:12, background:C.redBg, border:`1px solid ${C.red}30`, borderRadius:10, padding:'12px 16px' }}>
+                <div style={{ fontSize:13, color:C.red, marginBottom:10, fontWeight:600 }}>⚠️ ¿Eliminar "{sv.name}" permanentemente?</div>
+                <div style={{ fontSize:12, color:C.muted, marginBottom:12 }}>Esta acción no se puede deshacer.</div>
+                <div style={{ display:'flex', gap:8 }}>
+                  <button onClick={()=>deleteService(sv.id)} disabled={deletingId===sv.id} style={{ background:C.red, color:'#fff', border:'none', borderRadius:8, padding:'8px 16px', cursor:'pointer', fontSize:13, fontFamily:"'Inter',sans-serif", fontWeight:600, display:'flex', alignItems:'center', gap:6 }}>
+                    {deletingId===sv.id ? <><Spinner size={13}/> Eliminando...</> : 'Sí, eliminar'}
+                  </button>
+                  <button onClick={()=>setConfirmDelete(null)} style={{ ...S.ghostBtn, padding:'8px 14px' }}>Cancelar</button>
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+      <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:14 }}>
+        <div style={{ fontSize:13, color:C.muted, fontWeight:600, letterSpacing:'0.12em', textTransform:'uppercase' }}>Galería ({gallery.length}/10)</div>
+        {gallery.length < 10 && (
+          <label style={{ ...S.primaryBtn, display:'inline-flex', alignItems:'center', gap:6, padding:'8px 16px', fontSize:13, width:'auto', cursor:'pointer' }}>
+            {uploading ? <Spinner size={14}/> : '+ Subir fotos'}
+            <input type="file" accept="image/*" multiple style={{ display:'none' }} onChange={handleGalleryUpload} disabled={uploading}/>
+          </label>
+        )}
+      </div>
+      {gallery.length===0 ? (
+        <div style={{ textAlign:'center', padding:'32px 0', color:C.muted, background:C.surface, borderRadius:12, border:`1.5px dashed ${C.border}` }}>
+          <div style={{ fontSize:32, marginBottom:8 }}>📷</div>
+          <div style={{ fontSize:14 }}>Aún no hay fotos. Sube hasta 10 imágenes.</div>
+        </div>
+      ) : (
+        <div style={{ display:'grid', gridTemplateColumns:'repeat(3,1fr)', gap:10 }}>
+          {gallery.map((img,i) => (
+            <div key={img.id} style={{ position:'relative', aspectRatio:'1', borderRadius:10, overflow:'hidden', border:`1.5px solid ${img.active?C.border:C.red+'40'}`, opacity:img.active?1:.55 }}>
+              <img src={img.image_url} alt="" loading="lazy" style={{ width:'100%', height:'100%', objectFit:'cover', display:'block' }}/>
+              <div style={{ position:'absolute', top:0, left:0, right:0, bottom:0, background:'rgba(10,22,40,.0)', display:'flex', alignItems:'flex-start', justifyContent:'flex-end', padding:6, gap:4 }}
+                onMouseOver={e=>e.currentTarget.style.background='rgba(10,22,40,.45)'}
+                onMouseOut={e=>e.currentTarget.style.background='rgba(10,22,40,.0)'}>
+                <button onClick={()=>toggleGallery(img)} style={{ background:img.active?'rgba(255,255,255,.85)':'rgba(255,100,100,.85)', border:'none', borderRadius:6, padding:'4px 7px', cursor:'pointer', fontSize:11, fontWeight:600, color:img.active?C.deep:'#fff' }}>{img.active?'●':'○'}</button>
+                <button onClick={()=>deleteGalleryImg(img.id)} style={{ background:'rgba(220,38,38,.85)', border:'none', borderRadius:6, padding:'4px 7px', cursor:'pointer', fontSize:11, color:'#fff', fontWeight:700 }}>✕</button>
+              </div>
+              <div style={{ position:'absolute', bottom:0, left:0, right:0, background:'rgba(10,22,40,.5)', padding:'3px 6px', fontSize:10, color:'rgba(255,255,255,.8)', textAlign:'center' }}>#{i+1}</div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── MEJORA 4: Panel Admin con búsqueda, filtros y métricas ────────────────────
+function AdminPanel({ onBack }) {
+  const [tab, setTab]                   = useState('citas');
+  const [appointments, setAppointments] = useState([]);
+  const [schedule, setSchedule]         = useState({});
+  const [blockedDates, setBlockedDates] = useState([]);
+  const [adminServices, setAdminServices] = useState([]);
+  const [adminGallery, setAdminGallery]   = useState([]);
+  const [loading, setLoading]           = useState(true);
+  const [refreshing, setRefreshing]     = useState(false);
+  const [saving, setSaving]             = useState(false);
+  const [modal, setModal]               = useState(null);
+  const [adminLogoUrl, setAdminLogoUrl] = useState(null);
+  // ── Búsqueda y filtros ──
+  const [search, setSearch]             = useState('');
+  const [filterStatus, setFilterStatus] = useState('all'); // all | upcoming | past | cancelled
+
+  useEffect(()=>{
+    supabase.auth.getSession().then(({ data:{ session } })=>{ if (!session) onBack(); });
+  },[]);
+
+  const loadData = useCallback(async (silent=false) => {
+    if (!silent) setLoading(true); else setRefreshing(true);
+    const [{ data:appts },{ data:sched },{ data:slots },{ data:blocked },{ data:svcs },{ data:gal },{ data:logoSetting }] = await Promise.all([
+      supabase.from('appointments_detail').select('*').order('appt_date',{ascending:false}),
+      supabase.from('barber_schedule').select('*').order('day_of_week'),
+      supabase.from('schedule_slots').select('*'),
+      supabase.from('blocked_times').select('*'),
+      supabase.from('services').select('*').order('id'),
+      supabase.from('gallery').select('*').order('sort_order'),
+      supabase.from('settings').select('value').eq('key','logo_url').maybeSingle(),
+    ]);
+    setAdminLogoUrl(logoSetting?.value || null);
+    const map = {};
+    (sched||[]).forEach(d=>{ map[d.day_of_week]={...d,slots:{}}; });
+    (slots||[]).forEach(s=>{ if(map[s.day_of_week]) map[s.day_of_week].slots[s.slot_time.slice(0,5)]=s.active; });
+    setSchedule(map);
+    setAppointments(appts||[]);
+    setBlockedDates((blocked||[]).map(b=>b.block_date+':'+(b.slot_time?b.slot_time.slice(0,5):'all')));
+    setAdminServices(svcs||[]);
+    setAdminGallery(gal||[]);
+    if (!silent) setLoading(false); else setRefreshing(false);
+  },[]);
+
+  useEffect(()=>{ loadData(); },[loadData]);
+
+  const bookedSlotDates = appointments.filter(a=>a.status==='confirmed').map(a=>a.appt_date+':'+a.appt_time?.slice(0,5));
+
+  // ── Métricas calculadas ──
+  const metrics = useMemo(()=>{
+    const now = new Date();
+    const thisMonth = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`;
+    const confirmed = appointments.filter(a=>a.status==='confirmed');
+    const upcoming  = confirmed.filter(a=>new Date(`${a.appt_date}T${a.appt_time}`) > now);
+    const monthAppts= confirmed.filter(a=>a.appt_date?.startsWith(thisMonth));
+    const revenue   = monthAppts.reduce((s,a)=>s+(a.price||0),0);
+    // Servicio más popular
+    const svcCount  = {};
+    confirmed.forEach(a=>{ svcCount[a.service_name] = (svcCount[a.service_name]||0)+1; });
+    const topSvc    = Object.entries(svcCount).sort((a,b)=>b[1]-a[1])[0];
+    return { upcoming: upcoming.length, monthRevenue: revenue, monthCount: monthAppts.length, topService: topSvc?.[0] || '—' };
+  },[appointments]);
+
+  // ── Filtrado de citas ──
+  const filteredAppts = useMemo(()=>{
+    const now = new Date();
+    return appointments.filter(a=>{
+      const matchSearch = !search || a.client_name?.toLowerCase().includes(search.toLowerCase()) || a.client_phone?.includes(search);
+      const apptDate = new Date(`${a.appt_date}T${a.appt_time}`);
+      const matchStatus = filterStatus==='all' ? true
+        : filterStatus==='upcoming' ? a.status==='confirmed' && apptDate > now
+        : filterStatus==='past'     ? a.status==='confirmed' && apptDate <= now
+        : a.status==='cancelled';
+      return matchSearch && matchStatus;
+    });
+  },[appointments, search, filterStatus]);
+
+  const toggleDay = async key => {
+    setSaving(true);
+    await supabase.from('barber_schedule').update({ active:!schedule[key].active }).eq('day_of_week',key);
+    await loadData(true); setSaving(false);
+  };
+  const handleAllDays = async () => {
+    const { dayKey, slot, currentOn } = modal; setSaving(true);
+    await supabase.from('schedule_slots').update({ active:!currentOn }).eq('day_of_week',dayKey).eq('slot_time',slot+':00');
+    setModal(null); await loadData(true); setSaving(false);
+  };
+  const handleSpecificDate = async (date, isCurrentlyBlocked) => {
+    const { slot } = modal; const ds = toDateStr(date); setSaving(true);
+    if (isCurrentlyBlocked) {
+      await supabase.from('blocked_times').delete().eq('block_date',ds).eq('slot_time',slot+':00');
+    } else {
+      await supabase.from('blocked_times').insert({ block_date:ds, slot_time:slot+':00', reason:'Bloqueado por barbero' });
+    }
+    setModal(null); await loadData(true); setSaving(false);
+  };
+  const cancelAppt = async appt => {
+    if (!window.confirm(`¿Cancelar la cita de ${appt.client_name}?`)) return;
+    await supabase.from('appointments').update({ status:'cancelled' }).eq('id',appt.id);
+    await loadData(true);
+    const clientPhone = appt.client_phone?.replace(/\D/g,'');
+    if (clientPhone && window.confirm('¿Notificar al cliente por WhatsApp?')) {
+      const msg = `Hola ${appt.client_name} 👋\n\nTu cita en *La Aldea Estudio* ha sido cancelada.\n\n📅 ${appt.appt_date}  ⏰ ${appt.appt_time?.slice(0,5)}\n💈 ${appt.service_name}\n\nDisculpa los inconvenientes. Puedes reservar una nueva cita cuando gustes 💈`;
+      setTimeout(()=>window.open(`https://wa.me/${clientPhone}?text=${encodeURIComponent(msg)}`,'_blank'), 300);
+    }
+  };
+
+  // ── MEJORA: Recordatorio manual por WhatsApp desde el admin ──
+  const sendReminder = (appt) => {
+    const msg = `Hola ${appt.client_name} 👋\n\nTe recordamos tu cita en *La Aldea Estudio* 💈\n\n📅 ${fmtFull(new Date(appt.appt_date+'T12:00'))}\n⏰ Hora: ${appt.appt_time?.slice(0,5)}\n💈 Servicio: ${appt.service_name}\n\n¡Te esperamos! Si necesitas cambiar la hora, avísanos.`;
+    const phone = appt.client_phone?.replace(/\D/g,'');
+    if (phone) window.open(`https://wa.me/${phone}?text=${encodeURIComponent(msg)}`,'_blank');
+  };
+
+  const PanelHeader = () => (
+    <header style={{ padding:'18px 24px', background:C.white, borderBottom:`1px solid ${C.border}`, display:'flex', justifyContent:'space-between', alignItems:'center', boxShadow:'0 1px 6px rgba(10,22,40,.05)' }}>
+      <div>
+        <div style={{ fontFamily:"'Cormorant Garamond',serif", fontSize:20, fontWeight:700, color:C.deep }}>La Aldea</div>
+        <div style={{ fontSize:9, letterSpacing:'0.3em', color:C.hint, textTransform:'uppercase' }}>panel del barbero</div>
+      </div>
+      <div style={{ display:'flex', gap:10, alignItems:'center' }}>
+        {(saving||refreshing) && <><Spinner size={16}/><span style={{fontSize:12,color:C.muted}}>{saving?'Guardando...':'Actualizando...'}</span></>}
+        <button onClick={()=>loadData(true)} style={{ ...S.ghostBtn, padding:'7px 12px', fontSize:12 }}>↺</button>
+        <button onClick={async ()=>{ await supabase.auth.signOut(); onBack(); }} style={S.ghostBtn}>Salir</button>
+      </div>
+    </header>
+  );
+
+  if (loading) return (
+    <div style={{ minHeight:'100vh', background:C.bg }}>
+      <PanelHeader/>
+      <LoadScreen msg="Cargando panel..."/>
+    </div>
+  );
+
+  return (
+    <div style={{ minHeight:'100vh', background:C.bg }}>
+      <PanelHeader/>
+      {modal && (
+        <SlotModal dayKey={modal.dayKey} dayLabel={schedule[modal.dayKey]?.label} slot={modal.slot} currentOn={modal.currentOn} blockedDates={blockedDates} bookedSlotDates={bookedSlotDates} onAllDays={handleAllDays} onSpecificDate={handleSpecificDate} onClose={()=>setModal(null)} saving={saving}/>
+      )}
+      {/* ── MEJORA: Tarjetas de métricas ── */}
+      <div style={{ padding:'20px 24px 0', maxWidth:720, margin:'0 auto' }}>
+        <div style={{ display:'grid', gridTemplateColumns:'repeat(2,1fr)', gap:10, marginBottom:20 }}>
+          {[
+            { label:'Citas este mes', value:metrics.monthCount, icon:'📅', color:C.cobalt },
+            { label:'Ingresos del mes', value:`$${metrics.monthRevenue}`, icon:'💰', color:C.green },
+            { label:'Próximas citas', value:metrics.upcoming, icon:'⏰', color:C.electric },
+            { label:'Servicio top', value:metrics.topService, icon:'💈', color:C.muted, small:true },
+          ].map(m=>(
+            <div key={m.label} style={{ ...S.card, padding:'14px 16px' }}>
+              <div style={{ fontSize:20, marginBottom:6 }}>{m.icon}</div>
+              <div style={{ fontFamily:"'Cormorant Garamond',serif", fontSize:m.small?15:22, fontWeight:700, color:m.color, marginBottom:2, lineHeight:1.2 }}>{m.value}</div>
+              <div style={{ fontSize:11, color:C.hint }}>{m.label}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div style={{ display:'flex', borderBottom:`1px solid ${C.border}`, padding:'0 24px', background:C.white, overflowX:'auto' }}>
+        {[['citas',`Citas`],['horarios','Horarios'],['media','Fotos y precios']].map(([t,label])=>(
+          <button key={t} onClick={()=>setTab(t)} style={{ background:'transparent', border:'none', color:tab===t?C.cobalt:C.muted, padding:'14px 18px', cursor:'pointer', fontFamily:"'Inter',sans-serif", fontSize:14, fontWeight:tab===t?600:400, borderBottom:`2.5px solid ${tab===t?C.cobalt:'transparent'}`, transition:'all .2s', marginBottom:-1, whiteSpace:'nowrap', WebkitTapHighlightColor:'transparent' }}>{label}</button>
+        ))}
+      </div>
+
+      <div style={{ padding:24, maxWidth:720, margin:'0 auto' }}>
+        {tab==='citas' && (
+          <div className="fade-up">
+            {/* ── Búsqueda y filtros ── */}
+            <div style={{ marginBottom:16, display:'grid', gap:10 }}>
+              <input
+                type="search" placeholder="Buscar por nombre o teléfono…"
+                value={search} onChange={e=>setSearch(e.target.value)}
+                style={{ paddingLeft:16 }}
+              />
+              <div style={{ display:'flex', gap:8, overflowX:'auto' }}>
+                {[['all','Todas'],['upcoming','Próximas'],['past','Atendidas'],['cancelled','Canceladas']].map(([v,l])=>(
+                  <button key={v} onClick={()=>setFilterStatus(v)} style={{
+                    padding:'6px 14px', borderRadius:20, border:`1.5px solid ${filterStatus===v?C.cobalt:C.border}`,
+                    background:filterStatus===v?`${C.cobalt}10`:C.white, color:filterStatus===v?C.cobalt:C.muted,
+                    fontSize:12, fontWeight:filterStatus===v?600:400, cursor:'pointer', whiteSpace:'nowrap',
+                    fontFamily:"'Inter',sans-serif", transition:'all .2s', WebkitTapHighlightColor:'transparent',
+                  }}>{l}</button>
+                ))}
+              </div>
+            </div>
+
+            {filteredAppts.length===0 ? (
+              <div style={{ textAlign:'center', padding:'48px 0', color:C.muted }}>
+                <div style={{ fontSize:40, marginBottom:12 }}>🔍</div>
+                <div style={{ fontSize:15, color:C.deep, marginBottom:6 }}>{search ? 'Sin resultados' : 'Sin citas aún'}</div>
+                <div style={{ fontSize:13 }}>{search ? 'Prueba con otro nombre o teléfono' : 'Las reservas aparecerán aquí'}</div>
+              </div>
+            ) : (
+              <div style={{ display:'grid', gap:12 }}>
+                {filteredAppts.map(appt=>{
+                  const apptDateTime = new Date(`${appt.appt_date}T${appt.appt_time}`);
+                  const isUpcoming = appt.status==='confirmed' && apptDateTime > new Date();
+                  return (
+                    <div key={appt.id} style={{ ...S.card, opacity:appt.status==='cancelled'?.45:1, borderLeft:`4px solid ${appt.status==='confirmed'?C.cobalt:C.border}`, transition:'all .25s' }}>
+                      <div style={{ display:'flex', justifyContent:'space-between', alignItems:'flex-start', gap:12 }}>
+                        <div style={{ flex:1, minWidth:0 }}>
+                          <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:4, flexWrap:'wrap' }}>
+                            <div style={{ fontFamily:"'Cormorant Garamond',serif", fontSize:18, fontWeight:700, color:C.deep }}>{appt.client_name}</div>
+                            {appt.status==='confirmed' ? (
+                              isUpcoming
+                                ? <span style={{ fontSize:10, color:C.green, background:C.greenBg, padding:'2px 8px', borderRadius:20, fontWeight:600 }}>✓ Próxima</span>
+                                : <span style={{ fontSize:10, color:'#7C3AED', background:'#F5F3FF', padding:'2px 8px', borderRadius:20, fontWeight:600 }}>✦ Atendida</span>
+                            ) : <span style={{ fontSize:10, color:C.red, background:C.redBg, padding:'2px 8px', borderRadius:20, fontWeight:600 }}>Cancelada</span>}
+                          </div>
+                          <div style={{ fontSize:13, color:C.muted, marginBottom:10 }}>{appt.client_phone}</div>
+                          <div style={{ display:'flex', flexWrap:'wrap', gap:8 }}>
+                            <span style={{ background:`${C.cobalt}0F`, color:C.cobalt, padding:'3px 10px', borderRadius:20, fontWeight:500, fontSize:12 }}>📅 {appt.appt_date}</span>
+                            <span style={{ background:C.surface, color:C.deep, padding:'3px 10px', borderRadius:20, fontSize:12 }}>⏰ {appt.appt_time?.slice(0,5)}</span>
+                            <span style={{ background:C.surface, color:C.muted, padding:'3px 10px', borderRadius:20, fontSize:12 }}>💈 {appt.service_name}</span>
+                            <span style={{ background:`${C.cobalt}0F`, color:C.cobalt, padding:'3px 10px', borderRadius:20, fontWeight:600, fontSize:12 }}>${appt.price}</span>
+                          </div>
+                        </div>
+                        <div style={{ display:'flex', flexDirection:'column', gap:6, flexShrink:0 }}>
+                          {/* ── MEJORA: Botón de recordatorio ── */}
+                          {isUpcoming && (
+                            <button onClick={()=>sendReminder(appt)} title="Enviar recordatorio por WhatsApp" style={{ background:`#25D36615`, border:`1.5px solid #25D36635`, color:'#128C7E', cursor:'pointer', borderRadius:10, padding:'7px 12px', fontSize:12, fontFamily:"'Inter',sans-serif", fontWeight:600, whiteSpace:'nowrap', WebkitTapHighlightColor:'transparent' }}>
+                              📲 Recordatorio
+                            </button>
+                          )}
+                          {isUpcoming && (
+                            <button onClick={()=>cancelAppt(appt)} style={{ background:'transparent', border:`1.5px solid ${C.red}35`, color:C.red, cursor:'pointer', borderRadius:10, padding:'7px 12px', fontSize:12, fontFamily:"'Inter',sans-serif", fontWeight:600, whiteSpace:'nowrap', WebkitTapHighlightColor:'transparent' }}>
+                              ✕ Cancelar
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab==='horarios' && (
+          <div className="fade-up">
+            <div style={{ background:`${C.electric}08`, border:`1.5px solid ${C.electric}20`, borderRadius:12, padding:'12px 16px', marginBottom:20, fontSize:13, color:C.muted, lineHeight:1.7 }}>
+              💡 Toca cualquier horario para bloquearlo o activarlo.
+            </div>
+            <div style={{ display:'grid', gap:12 }}>
+              {Object.entries(schedule).sort((a,b)=>a[0]-b[0]).map(([k,day])=>(
+                <div key={k} style={{ ...S.card, padding:0, overflow:'hidden' }}>
+                  <div style={{ padding:'14px 20px', display:'flex', justifyContent:'space-between', alignItems:'center', borderBottom:day.active?`1px solid ${C.border}`:'none', background:day.active?`${C.cobalt}04`:C.white }}>
+                    <div>
+                      <div style={{ fontFamily:"'Cormorant Garamond',serif", fontSize:17, fontWeight:700, color:C.deep }}>{day.label}</div>
+                      <div style={{ fontSize:12, color:day.active?C.electric:C.hint, marginTop:2, fontWeight:600 }}>{day.active?'● Activo':'○ Cerrado'}</div>
+                    </div>
+                    <Toggle on={day.active} onClick={()=>toggleDay(parseInt(k))} disabled={saving||refreshing}/>
+                  </div>
+                  {day.active && (
+                    <div style={{ padding:'16px 20px' }}>
+                      <div style={{ display:'flex', flexWrap:'wrap', gap:8 }}>
+                        {ALL_SLOTS.map(slot=>{
+                          const on = day.slots[slot]??false;
+                          const today2 = new Date(); today2.setHours(0,0,0,0);
+                          const upcoming = Array.from({length:28},(_,i)=>{ const d=new Date(today2); d.setDate(today2.getDate()+i); return d; }).filter(d=>jsToKey(d.getDay())===parseInt(k));
+                          const hasAnyBooking = upcoming.some(d=>bookedSlotDates.includes(toDateStr(d)+':'+slot));
+                          return (
+                            <button key={slot} onClick={()=>setModal({ dayKey:parseInt(k), slot, currentOn:on })} disabled={saving||refreshing} style={{ padding:'9px 14px', borderRadius:10, minWidth:60, textAlign:'center', border:`1.5px solid ${hasAnyBooking&&on?C.green+'50':on?C.cobalt+'50':C.border}`, background:hasAnyBooking&&on?`${C.green}10`:on?`${C.cobalt}0D`:C.surface, color:hasAnyBooking&&on?C.green:on?C.cobalt:C.hint, fontSize:13, fontWeight:on?600:400, cursor:saving||refreshing?'not-allowed':'pointer', fontFamily:"'Inter',sans-serif", transition:'all .2s', WebkitTapHighlightColor:'transparent' }}>
+                              {slot}
+                              <div style={{ fontSize:9, lineHeight:1.3, marginTop:2, color:hasAnyBooking&&on?C.green:on?C.electric:C.hint }}>
+                                {hasAnyBooking&&on?'cita':on?'libre':'bloq.'}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {tab==='media' && (
+          <MediaTab services={adminServices} gallery={adminGallery} logoUrl={adminLogoUrl} onRefresh={()=>loadData(true)}/>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function App() {
+  const [view, setView]      = useState('client');
+  const [services, setServices] = useState([]);
+  const [gallery, setGallery]   = useState([]);
+  const [schedule, setSchedule] = useState({});
+  const [loadingInit, setLoadingInit] = useState(true);
+  const [step, setStep]      = useState(1);
+  const [date, setDate]      = useState(null);
+  const [name, setName]      = useState('');
+  const [phone, setPhone]    = useState('');
+  const [prefix, setPrefix]  = useState('+58');
+  const [saving, setSaving]  = useState(false);
+  const [error, setError]    = useState(null);
+  const [rateLimitErr, setRateLimitErr] = useState(null);
+  const [logoUrl, setLogoUrl] = useState(null);
+  const [attendees, setAttendees]         = useState(1);
+  const [pickedServices, setPickedServices] = useState([null]);
+  const [pickedSlots, setPickedSlots]       = useState([null]);
+
+  const changeAttendees = n => {
+    const c = Math.max(1, Math.min(6, n));
+    setAttendees(c);
+    setPickedServices(prev => Array.from({length:c}, (_,i) => prev[i]||null));
+    setPickedSlots(prev    => Array.from({length:c}, (_,i) => prev[i]||null));
+  };
+
+  const loadPublic = async () => {
+    const [{ data:svcs }, { data:sched }, { data:slots }, { data:gal }, { data:setting }] = await Promise.all([
+      supabase.from('services').select('*').eq('active',true).order('id'),
+      supabase.from('barber_schedule').select('*').order('day_of_week'),
+      supabase.from('schedule_slots').select('*'),
+      supabase.from('gallery').select('*').eq('active',true).order('sort_order'),
+      supabase.from('settings').select('value').eq('key','logo_url').maybeSingle(),
+    ]);
+    setServices(svcs||[]);
+    setGallery(gal||[]);
+    setLogoUrl(setting?.value || null);
+    const map = {};
+    (sched||[]).forEach(d=>{ map[d.day_of_week]={...d, slots:{}}; });
+    (slots||[]).forEach(s=>{ if(map[s.day_of_week]) map[s.day_of_week].slots[s.slot_time.slice(0,5)]=s.active; });
+    setSchedule(map);
+    setLoadingInit(false);
+  };
+  useEffect(()=>{ loadPublic(); },[]);
+
+  const reset = () => {
+    setStep(1); setAttendees(1);
+    setPickedServices([null]); setPickedSlots([null]);
+    setName(''); setPhone(''); setPrefix('+58');
+    setError(null); setRateLimitErr(null);
+  };
+
+  const confirm = async () => {
+    // ── MEJORA: Verificar rate limit antes de intentar ──
+    const rl = checkRateLimit();
+    if (!rl.allowed) {
+      setRateLimitErr(rl.waitMin);
+      return;
+    }
+    setRateLimitErr(null);
+
+    setSaving(true); setError(null);
+    try {
+      const fullPhone = buildWaNumber(prefix, phone);
+      let clientId;
+      const { data:existing } = await supabase.from('clients').select('id').eq('phone', fullPhone).maybeSingle();
+      if (existing) { clientId = existing.id; }
+      else {
+        const { data:newClient, error:ce } = await supabase.from('clients').insert({ name:name.trim(), phone: fullPhone }).select('id').single();
+        if (ce) throw ce;
+        clientId = newClient.id;
+      }
+
+      for (let i = 0; i < attendees; i++) {
+        const svc = pickedServices[i];
+        const slt = pickedSlots[i];
+        if (!svc || !slt) continue;
+
+        const { data:taken } = await supabase
+          .from('appointments').select('id')
+          .eq('appt_date', toDateStr(date)).eq('appt_time', slt+':00').eq('status','confirmed')
+          .maybeSingle();
+
+        if (taken) {
+          setPickedSlots(prev => { const n=[...prev]; n[i]=null; return n; });
+          setStep(3);
+          setError(`⚡ El horario de las ${slt} fue tomado justo ahora. Por favor elige otro.`);
+          setSaving(false); return;
+        }
+
+        const { error:ae } = await supabase.from('appointments').insert({
+          client_id:clientId, service_id:svc.id,
+          appt_date:toDateStr(date), appt_time:slt+':00', status:'confirmed'
+        });
+        if (ae) {
+          if (ae.code==='23505'||ae.message?.includes('duplicate')||ae.message?.includes('unique')) {
+            setPickedSlots(prev => { const n=[...prev]; n[i]=null; return n; });
+            setStep(3);
+            setError(`⚡ El horario de la persona ${i+1} fue reservado justo ahora. Por favor elige otro.`);
+          } else { throw ae; }
+          setSaving(false); return;
+        }
+      }
+
+      // ── MEJORA: Guardar cliente localmente para reconocimiento futuro ──
+      saveClientLocally(name.trim(), phone, prefix);
+
+      setStep(5);
+      let msg = `Hola, acabo de reservar ${attendees>1?`${attendees} citas`:'una cita'} en La Aldea Estudio 💈\n\n`;
+      msg += `👤 Nombre: ${name.trim()}\n📅 Fecha: ${fmtFull(date)}\n`;
+      Array.from({length:attendees},(_,i)=>{
+        if (attendees > 1) msg += `\n✂️ Persona ${i+1}`;
+        msg += `\n⏰ Hora: ${pickedSlots[i]}\n💈 Servicio: ${pickedServices[i]?.name}\n`;
+      });
+      msg += `\nPor favor confirma ${attendees>1?'mis citas':'mi cita'}. ¡Gracias!`;
+      setTimeout(()=>window.open(`https://wa.me/${OWNER_WHATSAPP}?text=${encodeURIComponent(msg)}`,'_blank'), 800);
+    } catch(e) {
+      setError('Hubo un problema al guardar tu cita. Por favor intenta de nuevo.');
+    }
+    setSaving(false);
+  };
+
+  if (loadingInit) return (
+    <div style={{ minHeight:'100vh', background:C.bg }}>
+      <Header/>
+      <LoadScreen msg="Iniciando La Aldea Estudio..."/>
+    </div>
+  );
+
+  return (
+    <div style={{ minHeight:'100vh', background:C.bg }}>
+      {view==='client' && (
+        <>
+          <Header onAdmin={()=>setView('adminLogin')} logoUrl={logoUrl}/>
+          {error && (
+            <div style={{ maxWidth:600, margin:'16px auto 0', padding:'0 28px' }}>
+              <div style={{ background:C.redBg, border:`1px solid ${C.red}30`, borderRadius:10, padding:'12px 16px', color:C.red, fontSize:14 }}>{error}</div>
+            </div>
+          )}
+          {step===1 && <Step1 pickedServices={pickedServices} setPickedServices={setPickedServices} attendees={attendees} changeAttendees={changeAttendees} onNext={()=>setStep(2)} services={services} gallery={gallery} loading={false}/>}
+          {step===2 && <Step2 sel={date} setSel={d=>{ setDate(d); setPickedSlots(Array(attendees).fill(null)); }} schedule={schedule} onNext={()=>setStep(3)} onBack={()=>setStep(1)} pickedServices={pickedServices} attendees={attendees}/>}
+          {step===3 && <Step3 pickedServices={pickedServices} pickedSlots={pickedSlots} setPickedSlots={setPickedSlots} attendees={attendees} date={date} schedule={schedule} onNext={()=>setStep(4)} onBack={()=>setStep(2)}/>}
+          {step===4 && <Step4 pickedServices={pickedServices} pickedSlots={pickedSlots} attendees={attendees} date={date} name={name} setName={setName} phone={phone} setPhone={setPhone} prefix={prefix} setPrefix={setPrefix} onConfirm={confirm} onBack={()=>setStep(3)} saving={saving} rateLimitErr={rateLimitErr}/>}
+          {step===5 && <Step5 pickedServices={pickedServices} pickedSlots={pickedSlots} attendees={attendees} date={date} name={name} onReset={reset}/>}
+          <footer style={{ padding:'20px 28px', borderTop:`1px solid ${C.border}`, textAlign:'center', marginTop:40, background:C.white }}>
+            <div style={{ fontSize:10, color:C.hint, letterSpacing:'0.25em', textTransform:'uppercase' }}>LuisDev X La Aldea Estudio · {new Date().getFullYear()}</div>
+          </footer>
+        </>
+      )}
+      {view==='adminLogin' && <AdminLogin onSuccess={()=>setView('admin')} onBack={()=>setView('client')}/>}
+      {view==='admin' && <AdminPanel onBack={()=>{ setView('client'); loadPublic(); }}/>}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
